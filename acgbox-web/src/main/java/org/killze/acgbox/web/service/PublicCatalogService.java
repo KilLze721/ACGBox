@@ -17,25 +17,34 @@ import org.killze.acgbox.service.impl.CatalogNameInitialPage;
 import org.killze.acgbox.vo.common.PageVO;
 import org.killze.acgbox.vo.content.TagVO;
 import org.killze.acgbox.vo.web.PublicCatalogVO.Anime;
+import org.killze.acgbox.vo.web.PublicCatalogVO.AnimeDetail;
 import org.killze.acgbox.vo.web.PublicCatalogVO.AnimeFilters;
 import org.killze.acgbox.vo.web.PublicCatalogVO.Book;
+import org.killze.acgbox.vo.web.PublicCatalogVO.BookDetail;
 import org.killze.acgbox.vo.web.PublicCatalogVO.BookFilters;
 import org.killze.acgbox.vo.web.PublicCatalogVO.Company;
+import org.killze.acgbox.vo.web.PublicCatalogVO.Link;
 import org.killze.acgbox.vo.web.PublicCatalogVO.Option;
 import org.killze.acgbox.vo.web.PublicCatalogVO.Person;
+import org.killze.acgbox.vo.web.PublicCatalogVO.RelatedWork;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper.RelationRow;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper.WorkRow;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URI;
 import java.time.LocalDate;
 import java.time.Year;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** 用户端目录仅从已公开的分页结果组装展示字段。 */
 @Service
@@ -68,13 +77,68 @@ public class PublicCatalogService {
     /** 动画使用开播日期和放送类型，不返回管理字段。 */
     public PageVO<Anime> pageAnime(PublicCatalogPageDTO dto) {
         return page(dto, true, (w, r) -> new Anime(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(), w.workDate(),
-                option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(), r.companies()));
+                option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(),
+                r.companies(), option(w.regionId(), w.regionName())));
     }
 
     /** 书籍使用发表日期和书籍类型，不返回管理字段。 */
     public PageVO<Book> pageBook(PublicCatalogPageDTO dto) {
         return page(dto, false, (w, r) -> new Book(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(), w.workDate(),
-                option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(), r.companies()));
+                option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(),
+                r.companies(), option(w.regionId(), w.regionName())));
+    }
+
+    /** 读取单部公开动画，并使用与目录相同的关联展示规则。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AnimeDetail detailAnime(Long id) {
+        return detail(id, true, (w, r) -> new AnimeDetail(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(),
+                w.workDate(), option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()),
+                r.tags(), r.persons(), r.companies(), option(w.regionId(), w.regionName()), w.description(),
+                option(w.seriesId(), w.seriesName()), externalLinks("ANIME", id), relatedWorks(w.seriesId(), true, id),
+                w.episodeCount()));
+    }
+
+    /** 读取单部公开书籍，并在同一快照中查询关联。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public BookDetail detailBook(Long id) {
+        return detail(id, false, (w, r) -> new BookDetail(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(),
+                w.workDate(), option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()),
+                r.tags(), r.persons(), r.companies(), option(w.regionId(), w.regionName()), w.description(),
+                option(w.seriesId(), w.seriesName()), externalLinks("BOOK", id), relatedWorks(w.seriesId(), false, id),
+                w.volumeCount(), w.chapterCount()));
+    }
+
+    /** 查不到公开作品时不查询附属资料，避免区分隐藏和不存在。 */
+    private <T> T detail(Long id, boolean anime, BiFunction<WorkRow, Relations, T> view) {
+        WorkRow row = catalogMapper.selectDetail(anime, id);
+        return row == null ? null : buildRows(List.of(row), anime ? "ANIME" : "BOOK", view).getFirst();
+    }
+
+    /** 仅输出可直接打开的 HTTP(S) 绝对链接，保留数据库排序。 */
+    private List<Link> externalLinks(String type, Long id) {
+        return catalogMapper.selectExternalLinks(type, id).stream().filter(link -> {
+            try {
+                URI uri = URI.create(link.url());
+                return uri.getHost() != null && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+        }).toList();
+    }
+
+    /** 同系列按日期升序，日期相同或未知时按类型和 ID 稳定排序。 */
+    private List<RelatedWork> relatedWorks(Long seriesId, boolean anime, Long id) {
+        if (seriesId == null) return List.of();
+        var animations = catalogMapper.selectRelatedWorks(true, seriesId, anime ? id : null).stream()
+                .map(w -> new RelatedWork(w.id(), "ANIME", w.name(), w.coverImageUrl(), w.workDate(),
+                        option(w.typeId(), w.typeName()), null, null));
+        var books = catalogMapper.selectRelatedWorks(false, seriesId, anime ? null : id).stream()
+                .map(w -> new RelatedWork(w.id(), "BOOK", w.name(), w.coverImageUrl(), null, null,
+                        w.workDate(), option(w.typeId(), w.typeName())));
+        return Stream.concat(animations, books)
+                .sorted(Comparator.comparing((RelatedWork work) -> work.airDate() != null ? work.airDate() : work.publishDate(),
+                        Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(RelatedWork::targetType)
+                        .thenComparing(RelatedWork::id)).toList();
     }
 
     /** 复用字典排序，年份和标签限定为公开动画。 */
@@ -82,7 +146,8 @@ public class PublicCatalogService {
         var types = broadcastTypeService.listBroadcastTypes().stream().map(v -> new Option(v.getId(), v.getName())).toList();
         var years = catalogMapper.selectYears(true);
         return new AnimeFilters(types, adaptations(), ANIME_STATUSES, years.stream().filter(Objects::nonNull).toList(),
-                years.contains(null), CatalogNameInitialPage.tagViews(catalogMapper.selectFilterTags(true).stream()));
+                years.contains(null), CatalogNameInitialPage.tagViews(catalogMapper.selectFilterTags(true).stream()),
+                catalogMapper.selectFilterRegions(true));
     }
 
     /** 复用字典排序，年份和标签限定为公开书籍。 */
@@ -90,7 +155,8 @@ public class PublicCatalogService {
         var types = bookTypeService.listBookTypes().stream().map(v -> new Option(v.getId(), v.getName())).toList();
         var years = catalogMapper.selectYears(false);
         return new BookFilters(types, adaptations(), BOOK_STATUSES, years.stream().filter(Objects::nonNull).toList(),
-                years.contains(null), CatalogNameInitialPage.tagViews(catalogMapper.selectFilterTags(false).stream()));
+                years.contains(null), CatalogNameInitialPage.tagViews(catalogMapper.selectFilterTags(false).stream()),
+                catalogMapper.selectFilterRegions(false));
     }
 
     /** 先在数据库筛选、计数和分页，再按类型批量查询当前页的摘要。 */
@@ -135,6 +201,7 @@ public class PublicCatalogService {
             throw new BusinessException("pageSize 必须在 1 到 100 之间");
         }
         validateId(dto.getAdaptationTypeId(), "adaptationTypeId");
+        validateId(dto.getRegionId(), "regionId");
         validateId(dto.getBroadcastTypeId(), "broadcastTypeId");
         validateId(dto.getBookTypeId(), "bookTypeId");
         if (dto.getStatus() != null && (anime ? ANIME_STATUSES : BOOK_STATUSES).stream().noneMatch(s -> s.id().equals(dto.getStatus()))) {

@@ -408,12 +408,21 @@ class SecurityConfigTests {
     static class TestConfig {
     }
 
-    /** 四个公开入口仅豁免 GET，不放行写请求或未来的详情。 */
+    /** 游客可读目录；只有同路径的 GET 才豁免认证。 */
     @ParameterizedTest
     @ValueSource(strings = {"/web/anime/page", "/web/book/page", "/web/anime/filters", "/web/book/filters"})
     void publicCatalogAllowsAnonymousReadsOnly(String path) throws Exception {
         mockMvc.perform(get(path)).andExpect(status().isOk());
         mockMvc.perform(post(path)).andExpect(status().isUnauthorized());
+    }
+
+    /** 未登录能访问详情并得到业务 404，而非认证错误。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"/web/anime/detail/1", "/web/book/detail/1"})
+    void publicDetailAllowsAnonymousReadsOnly(String path) throws Exception {
+        mockMvc.perform(get(path)).andExpect(status().isNotFound());
+        mockMvc.perform(post(path)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(path + "/other")).andExpect(status().isUnauthorized());
     }
 
     /** 公开目录不扩大管理端或尚未发布的用户端权限。 */

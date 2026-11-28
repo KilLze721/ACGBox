@@ -14,6 +14,8 @@ public class PublicCatalogPageDTO extends PageDTO {
     private Long broadcastTypeId;
     private Long bookTypeId;
     private Long adaptationTypeId;
+    /** 地区字典 ID；不传则不限制地区。 */
+    private Long regionId;
     private Long status;
     private String year;
     private List<Long> tagIds;

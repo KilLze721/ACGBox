@@ -19,18 +19,38 @@ public final class PublicCatalogVO {
     /** 公开动画目录条目，日期与字典资料可为空。 */
     public record Anime(Long id, String name, List<String> aliasNames, String coverImageUrl, Long status,
                         LocalDate airDate, Option broadcastType, Option adaptationType, List<TagVO> tags,
-                        List<Person> persons, List<Company> companies) { }
+                        List<Person> persons, List<Company> companies, Option region) { }
 
     /** 公开书籍目录条目，日期与字典资料可为空。 */
     public record Book(Long id, String name, List<String> aliasNames, String coverImageUrl, Long status,
                        LocalDate publishDate, Option bookType, Option adaptationType, List<TagVO> tags,
-                       List<Person> persons, List<Company> companies) { }
+                       List<Person> persons, List<Company> companies, Option region) { }
 
     /** 动画目录筛选项。 */
     public record AnimeFilters(List<Option> broadcastTypes, List<Option> adaptationTypes, List<Option> statuses,
-                               List<Integer> years, boolean hasUnknownYear, List<TagVO> tags) { }
+                               List<Integer> years, boolean hasUnknownYear, List<TagVO> tags, List<Option> regions) { }
 
     /** 书籍目录筛选项。 */
     public record BookFilters(List<Option> bookTypes, List<Option> adaptationTypes, List<Option> statuses,
-                              List<Integer> years, boolean hasUnknownYear, List<TagVO> tags) { }
+                              List<Integer> years, boolean hasUnknownYear, List<TagVO> tags, List<Option> regions) { }
+
+    /** 公开动画详情，沿用目录字段并补充动画专属资料。 */
+    public record AnimeDetail(Long id, String name, List<String> aliasNames, String coverImageUrl, Long status,
+                              LocalDate airDate, Option broadcastType, Option adaptationType, List<TagVO> tags,
+                              List<Person> persons, List<Company> companies, Option region, String description,
+                              Option series, List<Link> externalLinks, List<RelatedWork> relatedWorks, Long episodeCount) { }
+
+    /** 公开书籍详情，卷数与章节数未知时为空。 */
+    public record BookDetail(Long id, String name, List<String> aliasNames, String coverImageUrl, Long status,
+                             LocalDate publishDate, Option bookType, Option adaptationType, List<TagVO> tags,
+                             List<Person> persons, List<Company> companies, Option region, String description,
+                             Option series, List<Link> externalLinks, List<RelatedWork> relatedWorks,
+                             Long volumeCount, Long chapterCount) { }
+
+    /** 可在公开详情中展示的外部链接。 */
+    public record Link(String title, String url, Long sortOrder) { }
+
+    /** 同系列公开作品摘要，分别填充对应类型的日期与字典。 */
+    public record RelatedWork(Long id, String targetType, String name, String coverImageUrl,
+                              LocalDate airDate, Option broadcastType, LocalDate publishDate, Option bookType) { }
 }

@@ -1496,6 +1496,8 @@ class SortOrderMapperTests {
         jdbc.update(workInsert, 3, "隐藏标题", "2099-01-01");
         jdbc.update(workInsert, 4, "Gamma", null);
         jdbc.update(workInsert, 5, "Alpha", "2020-01-01");
+        jdbc.update("INSERT INTO region (id,name) VALUES (2,'中国'),(3,'仅隐藏作品地区')");
+        jdbc.update("UPDATE " + table + " SET region_id = CASE id WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 3 WHEN 5 THEN 1 ELSE region_id END");
         jdbc.update("INSERT INTO work_visibility VALUES (?,3,FALSE),(?,1,FALSE)", type, anime ? "BOOK" : "ANIME");
         jdbc.update("INSERT INTO personal_rating (target_type,target_id,score) VALUES (?,1,10)", type);
         jdbc.update("INSERT INTO alias (target_type,target_id,alias_name) VALUES (?,1,'Moon Alias')", type);
@@ -1529,6 +1531,8 @@ class SortOrderMapperTests {
         assertEquals("作者", row.path("persons").get(0).path("role").asText());
         assertEquals("出版机构", row.path("companies").get(0).path("companyName").asText());
         assertEquals("Alpha", row.path("tags").get(0).path("name").asText());
+        assertEquals(1L, row.path("region").path("id").asLong());
+        assertEquals("日本", row.path("region").path("name").asText());
 
         var next = catalogResult(mvc, path + "/page", java.util.Map.of("pageSize", "2", "pageNum", "2")).path("rows");
         assertEquals(5L, next.get(0).path("id").asLong());
@@ -1543,12 +1547,19 @@ class SortOrderMapperTests {
         assertEquals(2L, catalogResult(mvc, path + "/page", java.util.Map.of("keyword", "Moon")).path("total").asLong());
         var combinedRequest = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path + "/page")
                 .param("keyword", "Moon").param(typeParam, "1").param("adaptationTypeId", "1").param("year", "2024")
-                .param("status", "3").param("tagIds", "1", "2", "2");
+                .param("status", "3").param("regionId", "1").param("tagIds", "1", "2", "2");
         var json = tools.jackson.databind.json.JsonMapper.builder().build();
         var combined = json.readTree(mvc.perform(combinedRequest).andReturn().getResponse().getContentAsByteArray());
         assertEquals(200, combined.path("code").asInt(), combined.toString());
         assertEquals(1L, combined.path("data").path("total").asLong());
         assertEquals(1L, combined.path("data").path("rows").get(0).path("id").asLong());
+        assertEquals(0L, catalogResult(mvc, path + "/page", java.util.Map.of("regionId", "3")).path("total").asLong());
+        var regionPage = catalogResult(mvc, path + "/page", java.util.Map.of("regionId", "1", "pageSize", "1"));
+        assertEquals(anime ? 2L : 3L, regionPage.path("total").asLong());
+        assertEquals(regionPage.path("total"), regionPage.path("pages"));
+        assertEquals(1L, regionPage.path("rows").get(0).path("id").asLong());
+        var badRegion = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path + "/page").param("regionId", "0");
+        assertEquals(500, json.readTree(mvc.perform(badRegion).andReturn().getResponse().getContentAsByteArray()).path("code").asInt());
 
         var filters = catalogResult(mvc, path + "/filters", java.util.Map.of());
         assertEquals(json.readTree("[2024,2020]"), filters.path("years"));
@@ -1557,6 +1568,88 @@ class SortOrderMapperTests {
         assertEquals("Alpha", filters.path("tags").get(0).path("name").asText());
         assertEquals(1L, filters.path(typeOptions).get(0).path("id").asLong());
         assertEquals(statuses, filters.path("statuses").size());
+        assertEquals(json.readTree("""
+                [{"id":2,"name":"中国"},{"id":1,"name":"日本"}]
+                """), filters.path("regions"));
+        assertPublicDetails(mvc, jdbc, path, anime);
+    }
+
+    /** 验证详情响应、外链筛选、跨类型同系列与隐藏作品不可直达。 */
+    private void assertPublicDetails(org.springframework.test.web.servlet.MockMvc mvc,
+            org.springframework.jdbc.core.JdbcTemplate jdbc, String path, boolean anime) throws Exception {
+        String type = anime ? "ANIME" : "BOOK";
+        String table = anime ? "anime" : "book";
+        String opposite = anime ? "BOOK" : "ANIME";
+        jdbc.update("DELETE FROM work_visibility WHERE target_type=? AND target_id=1", opposite);
+        jdbc.update("INSERT INTO work_visibility VALUES (?,7,FALSE)", opposite);
+        if (anime) {
+            jdbc.update("""
+                    INSERT INTO book (id,name,publish_date,book_type_id,adaptation_type_id,region_id,status,created_at,updated_at)
+                    VALUES (1,'同 ID 小说','2023-01-01',1,1,3,3,'2024-01-01','2024-01-01'),
+                           (6,'漫画',NULL,1,1,1,3,'2024-01-01','2024-01-01'),
+                           (7,'隐藏书籍','2022-01-01',1,1,1,3,'2024-01-01','2024-01-01')
+                    """);
+            jdbc.update("INSERT INTO series_item (series_id,work_type,work_id) VALUES (1,'novel',1),(1,'manga',6),"
+                    + "(1,'book',6),(1,'novel',7),(1,'manga',91)");
+            jdbc.update("UPDATE anime SET description='动画简介',episode_count=12 WHERE id=1");
+        } else {
+            jdbc.update("INSERT INTO anime (id,name,air_date,broadcast_type_id) VALUES "
+                    + "(1,'同 ID 动画','2023-01-01',1),(6,'外传',NULL,1),(7,'隐藏动画','2022-01-01',1)");
+            jdbc.update("INSERT INTO series_item (series_id,work_type,work_id) VALUES (1,'anime',1),(1,'anime',6),"
+                    + "(1,'anime',7),(1,'anime',91)");
+            jdbc.update("UPDATE book SET description='书籍简介',volume_count=4,chapter_count=16 WHERE id=1");
+        }
+        jdbc.update("INSERT INTO series_item (series_id,work_type,work_id) VALUES (1,?,1),(1,?,3),(1,?,90)", table, table, table);
+        jdbc.update("""
+                INSERT INTO external_link (target_type,target_id,title,url,sort_order)
+                VALUES (?,1,'较后','https://example.com/work',1),(?,1,'首条','http://example.org',0),
+                       (?,1,'同序','https://example.net',0),(?,1,'脚本','javascript:alert(1)',0),
+                       (?,1,'缺主机','https:///work',0),(?,1,'相对地址','/work',0)
+                """, type, type, type, type, type, type);
+
+        var detail = catalogResult(mvc, path + "/detail/1", java.util.Map.of());
+        assertEquals(anime ? "动画简介" : "书籍简介", detail.path("description").asText());
+        assertEquals(anime ? 12L : 4L, detail.path(anime ? "episodeCount" : "volumeCount").asLong());
+        if (!anime) assertEquals(16L, detail.path("chapterCount").asLong());
+        assertEquals("Moon Series", detail.path("series").path("name").asText());
+        assertEquals("日本", detail.path("region").path("name").asText());
+        assertEquals("Moon Alias", detail.path("aliasNames").get(0).asText());
+        assertFalse(detail.has("personalRatingScore") || detail.has("isPublic") || detail.has("createdAt"));
+        var links = detail.path("externalLinks");
+        assertEquals(3, links.size());
+        assertEquals("首条", links.get(0).path("title").asText());
+        assertEquals("同序", links.get(1).path("title").asText());
+        assertEquals("https://example.com/work", links.get(2).path("url").asText());
+        var related = detail.path("relatedWorks");
+        assertEquals(3, related.size());
+        assertEquals(opposite, related.get(0).path("targetType").asText());
+        assertEquals(1L, related.get(0).path("id").asLong());
+        assertEquals("2023-01-01", related.get(0).path(anime ? "publishDate" : "airDate").asText());
+        assertEquals(1L, related.get(0).path(anime ? "bookType" : "broadcastType").path("id").asLong());
+        assertEquals(type, related.get(1).path("targetType").asText());
+        assertEquals(2L, related.get(1).path("id").asLong());
+        assertEquals(6L, related.get(2).path("id").asLong());
+        if (anime) {
+            var legacyBook = catalogResult(mvc, "/web/book/detail/1", java.util.Map.of());
+            assertEquals(1L, legacyBook.path("series").path("id").asLong());
+            assertEquals(3, legacyBook.path("relatedWorks").size());
+        }
+
+        var empty = catalogResult(mvc, path + "/detail/4", java.util.Map.of());
+        assertTrue(empty.path("description").isNull() && empty.path("series").isNull());
+        assertTrue(empty.path(anime ? "episodeCount" : "volumeCount").isNull());
+        assertTrue(empty.path("externalLinks").isArray() && empty.path("externalLinks").isEmpty());
+        assertTrue(empty.path("relatedWorks").isArray() && empty.path("relatedWorks").isEmpty());
+        if (anime) assertTrue(empty.path("region").isNull());
+        var hidden = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path + "/detail/3"))
+                .andReturn().getResponse();
+        var missing = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path + "/detail/90"))
+                .andReturn().getResponse();
+        assertEquals(404, hidden.getStatus());
+        assertEquals(404, missing.getStatus());
+        assertEquals(hidden.getContentAsString(), missing.getContentAsString());
+        assertEquals(400, mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path + "/detail/0"))
+                .andReturn().getResponse().getStatus());
     }
 
     /** 读取目录公开响应，失败时保留接口返回的错误上下文。 */
