@@ -73,7 +73,7 @@ class WebLoginServiceImplTests {
                 .tokenVersion(7L)
                 .build();
         when(userAccountMapper.selectOne(any())).thenReturn(userAccount);
-        when(jwtService.createToken(userAccount)).thenReturn("web-token");
+        when(jwtService.createWebToken(userAccount)).thenReturn("web-token");
 
         passwordLoginDTO = new WebLoginEmailPasswordDTO();
         passwordLoginDTO.setEmail("Reader@Example.com");
@@ -85,7 +85,7 @@ class WebLoginServiceImplTests {
     }
 
     @Test
-    void shouldLoginNormalUserWithTrimmedAndCaseSensitiveEmail() {
+    void shouldLoginWithTrimmedAndCaseSensitiveEmail() {
         passwordLoginDTO.setEmail("  Reader@Example.com  ");
         when(userAccountMapper.selectOne(any())).thenAnswer(invocation -> {
             LambdaQueryWrapper<UserAccount> query = invocation.getArgument(0);
@@ -101,7 +101,19 @@ class WebLoginServiceImplTests {
         assertEquals("USER", loginVO.getRole());
         assertEquals("web-token", loginVO.getToken());
         assertEquals(7200L, loginVO.getExpiresIn());
-        verify(jwtService).createToken(userAccount);
+        verify(jwtService).createWebToken(userAccount);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"USER", "EDITOR", "ADMIN"})
+    void shouldLoginEachSupportedRoleWithPassword(String role) {
+        userAccount.setRole(role);
+
+        LoginVO loginVO = webLoginService.loginByEmailPassword(passwordLoginDTO);
+
+        assertEquals(role, loginVO.getRole());
+        assertEquals("web-token", loginVO.getToken());
+        verify(jwtService).createWebToken(userAccount);
     }
 
     @ParameterizedTest
@@ -148,20 +160,24 @@ class WebLoginServiceImplTests {
     }
 
     @Test
-    void shouldRejectDisabledUserWithGenericMessage() {
+    void shouldRejectDisabledAccountWithGenericMessageForBothMethods() {
         userAccount.setEnabled(false);
 
-        BusinessException exception = assertThrows(
+        BusinessException passwordException = assertThrows(
                 BusinessException.class, () -> webLoginService.loginByEmailPassword(passwordLoginDTO)
         );
+        BusinessException codeException = assertThrows(
+                BusinessException.class, () -> webLoginService.loginByEmailCode(emailCodeLoginDTO)
+        );
 
-        assertEquals("邮箱或密码错误", exception.getMessage());
-        verifyNoInteractions(jwtService);
+        assertEquals("邮箱或密码错误", passwordException.getMessage());
+        assertEquals("验证码错误或已过期，请重新获取", codeException.getMessage());
+        verifyNoInteractions(jwtService, emailVerificationService);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ADMIN", "EDITOR", "GUEST"})
-    void shouldRejectNonUserRolesWithGenericMessage(String role) {
+    @ValueSource(strings = {"GUEST", "user", "ROOT"})
+    void shouldRejectUnsupportedRoleWithGenericMessage(String role) {
         userAccount.setRole(role);
 
         BusinessException exception = assertThrows(
@@ -200,38 +216,20 @@ class WebLoginServiceImplTests {
         verifyNoInteractions(userAccountMapper, jwtService);
     }
 
-    @Test
-    void shouldSendWebLoginCodeWithAccountVersionAndPurpose() {
+    @ParameterizedTest
+    @ValueSource(strings = {"USER", "EDITOR", "ADMIN"})
+    void shouldSendWebLoginCodeForEachSupportedRole(String role) {
+        userAccount.setRole(role);
         emailCodeLoginDTO.setVerificationCode(null);
 
         webLoginService.sendLoginEmailCode(emailCodeLoginDTO);
 
         verify(emailVerificationService).sendCode(2L, 7L, "WEB_LOGIN", "Reader@Example.com");
-        verify(jwtService, never()).createToken(any());
-    }
-
-    @Test
-    void shouldSendAndLoginAdminCreatedUserWithoutVerifiedEmail() {
-        // 管理端创建 USER 时可以录入邮箱但不写 email_verified_at，公开站验证码登录不要求预验证。
-        userAccount.setEmailVerifiedAt(null);
-        emailCodeLoginDTO.setVerificationCode(null);
-
-        webLoginService.sendLoginEmailCode(emailCodeLoginDTO);
-
-        verify(emailVerificationService).sendCode(2L, 7L, "WEB_LOGIN", "Reader@Example.com");
-
-        emailCodeLoginDTO.setVerificationCode("123456");
-        LoginVO loginVO = webLoginService.loginByEmailCode(emailCodeLoginDTO);
-
-        verify(emailVerificationService).verifyAndConsume(2L, 7L, "WEB_LOGIN", "Reader@Example.com", "123456");
-        assertEquals("USER", loginVO.getRole());
-        assertEquals(7200L, loginVO.getExpiresIn());
-        // 登录校验不修改账号资料，也不补写邮箱验证时间。
-        verify(userAccountMapper, never()).update(any(UserAccount.class), any());
+        verify(jwtService, never()).createWebToken(any());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unknown", "disabled", "ADMIN", "EDITOR"})
+    @ValueSource(strings = {"unknown", "disabled", "GUEST"})
     void shouldSilentlySkipIneligibleAccountWhenSendingCode(String state) {
         applyState(state);
 
@@ -240,18 +238,21 @@ class WebLoginServiceImplTests {
         verifyNoInteractions(emailVerificationService);
     }
 
-    @Test
-    void shouldConsumeWebLoginCodeWithCurrentAccountVersion() {
+    @ParameterizedTest
+    @ValueSource(strings = {"USER", "EDITOR", "ADMIN"})
+    void shouldConsumeWebLoginCodeAndReturnRealRole(String role) {
+        userAccount.setRole(role);
+
         LoginVO loginVO = webLoginService.loginByEmailCode(emailCodeLoginDTO);
 
         verify(emailVerificationService).verifyAndConsume(2L, 7L, "WEB_LOGIN", "Reader@Example.com", "123456");
-        verify(jwtService).createToken(userAccount);
+        verify(jwtService).createWebToken(userAccount);
         assertEquals("web-token", loginVO.getToken());
-        assertEquals("USER", loginVO.getRole());
+        assertEquals(role, loginVO.getRole());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"unknown", "disabled", "ADMIN", "EDITOR"})
+    @ValueSource(strings = {"unknown", "disabled", "GUEST"})
     void shouldRejectCodeLoginForIneligibleAccountWithoutConsumingCode(String state) {
         applyState(state);
 
@@ -284,7 +285,7 @@ class WebLoginServiceImplTests {
         webLoginService.loginByEmailCode(emailCodeLoginDTO);
 
         verify(userAccountMapper, never()).insert(any(UserAccount.class));
-        verify(userAccountMapper, never()).update(any(), any());
+        verify(userAccountMapper, never()).update(any(UserAccount.class), any());
         verify(userAccountMapper, never()).delete(any());
     }
 
@@ -302,12 +303,30 @@ class WebLoginServiceImplTests {
         verify(emailVerificationService, never()).verifyAndConsume(any(), any(), anyString(), anyString(), anyString());
     }
 
+    @Test
+    void shouldSendAndLoginAdminCreatedEditorWithoutVerifiedEmail() {
+        // 管理端创建账号时可能录入邮箱但不写 email_verified_at，公开站不额外要求预验证。
+        userAccount.setRole("EDITOR");
+        userAccount.setEmailVerifiedAt(null);
+        emailCodeLoginDTO.setVerificationCode(null);
+
+        webLoginService.sendLoginEmailCode(emailCodeLoginDTO);
+
+        verify(emailVerificationService).sendCode(2L, 7L, "WEB_LOGIN", "Reader@Example.com");
+
+        emailCodeLoginDTO.setVerificationCode("123456");
+        LoginVO loginVO = webLoginService.loginByEmailCode(emailCodeLoginDTO);
+
+        verify(emailVerificationService).verifyAndConsume(2L, 7L, "WEB_LOGIN", "Reader@Example.com", "123456");
+        assertEquals("EDITOR", loginVO.getRole());
+        assertEquals(7200L, loginVO.getExpiresIn());
+    }
+
     private void applyState(String state) {
         switch (state) {
             case "unknown" -> when(userAccountMapper.selectOne(any())).thenReturn(null);
             case "disabled" -> userAccount.setEnabled(false);
-            case "ADMIN" -> userAccount.setRole("ADMIN");
-            default -> userAccount.setRole("EDITOR");
+            default -> userAccount.setRole(state);
         }
     }
 }

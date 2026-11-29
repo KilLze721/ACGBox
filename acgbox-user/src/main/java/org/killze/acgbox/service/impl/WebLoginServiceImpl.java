@@ -16,11 +16,14 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.Set;
+
 /**
  * 公开站登录服务实现类。
  *
- * 复用账号表、密码编码器、JWT 和邮箱验证码基础设施，但只允许普通用户账号
- * 通过公开入口取得令牌；管理端账号仍需使用 /admin/login 下的入口。
+ * 复用账号表、密码编码器、邮箱验证码和 JWT 基础设施，允许已有启用的 USER、EDITOR、ADMIN
+ * 通过公开入口登录；签发的是 audience 为 jwt.web-audience 的公开站令牌，
+ * 管理端接口不接受该令牌，管理端账号仍需使用 /admin/login 下的入口取得管理凭证。
  */
 @Service
 public class WebLoginServiceImpl implements WebLoginService {
@@ -31,9 +34,9 @@ public class WebLoginServiceImpl implements WebLoginService {
     private static final String EMAIL_CODE_PURPOSE = "WEB_LOGIN";
 
     /**
-     * 公开站允许登录的账号角色。
+     * 公开站允许登录的账号角色；返回的 role 为账号真实角色，但令牌不能用于管理接口。
      */
-    private static final String ROLE_USER = "USER";
+    private static final Set<String> ALLOWED_ROLES = Set.of("USER", "EDITOR", "ADMIN");
 
     @Autowired
     private UserAccountMapper userAccountMapper;
@@ -68,18 +71,18 @@ public class WebLoginServiceImpl implements WebLoginService {
         // 沿用账号的邮箱约定：去除首尾空格后区分大小写匹配。
         UserAccount userAccount = userAccountMapper.selectOne(new LambdaQueryWrapper<UserAccount>()
                 .eq(UserAccount::getEmail, loginDTO.getEmail().trim()));
-        // 账号不存在、密码错误、非普通用户和已禁用使用同一条提示，不暴露账号状态。
+        // 账号不存在、密码错误、角色不受支持和已禁用使用同一条提示，不暴露账号状态。
         if (userAccount == null
                 || !passwordEncoder.matches(loginDTO.getPassword(), userAccount.getPasswordHash())
                 || !Boolean.TRUE.equals(userAccount.getEnabled())
-                || !ROLE_USER.equals(userAccount.getRole())) {
+                || !ALLOWED_ROLES.contains(userAccount.getRole())) {
             throw new BusinessException("邮箱或密码错误");
         }
         return createLoginVO(userAccount);
     }
 
     /**
-     * 仅向已录入邮箱且已启用的普通用户发送验证码。
+     * 仅向已录入邮箱且已启用的 USER、EDITOR、ADMIN 发送验证码。
      * 不符合条件时不发送邮件并正常返回，避免通过响应直接枚举账号。
      *
      * @param loginDTO 邮箱验证码发送信息
@@ -118,8 +121,8 @@ public class WebLoginServiceImpl implements WebLoginService {
     /**
      * 沿用区分大小写的邮箱查询，只读取验证码登录需要的字段，不读取密码哈希。
      *
-     * 公开站只要求账号已录入该邮箱：普通用户没有可用的邮箱预验证入口，
-     * 管理端创建的普通账号也不写入验证时间。一次性验证码通过即表示本次登录持有该邮箱，
+     * 公开站只要求账号已录入该邮箱：管理端创建账号时可能录入邮箱但不写验证时间，
+     * 公开站也不额外要求邮箱预验证。一次性验证码通过即表示本次登录持有该邮箱，
      * 不因此创建账号、修改资料或标记邮箱已验证。
      *
      * @param email 登录邮箱
@@ -134,21 +137,21 @@ public class WebLoginServiceImpl implements WebLoginService {
                         UserAccount::getRole, UserAccount::getEnabled, UserAccount::getTokenVersion)
                 .eq(UserAccount::getEmail, email.trim()));
         if (userAccount == null || !Boolean.TRUE.equals(userAccount.getEnabled())
-                || !ROLE_USER.equals(userAccount.getRole())) {
+                || !ALLOWED_ROLES.contains(userAccount.getRole())) {
             return null;
         }
         return userAccount;
     }
 
     /**
-     * 为校验通过的账号签发与管理端登录同格式的令牌并组装登录信息。
+     * 为校验通过的账号签发公开站令牌并组装登录信息，role 返回账号真实角色。
      *
      * @param userAccount 校验通过的账号
      * @return 登录信息
      */
     private LoginVO createLoginVO(UserAccount userAccount) {
         return LoginVO.builder()
-                .token(jwtService.createToken(userAccount))
+                .token(jwtService.createWebToken(userAccount))
                 .expiresIn(expiration)
                 .id(userAccount.getId())
                 .username(userAccount.getUsername())

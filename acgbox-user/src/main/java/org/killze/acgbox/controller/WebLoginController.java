@@ -14,7 +14,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 公开站登录控制器，仅开放已有普通用户账号的邮箱密码和邮箱验证码登录。
+ * 公开站登录控制器，开放已有 USER、EDITOR、ADMIN 账号的邮箱密码和邮箱验证码登录。
+ *
+ * 返回的 role 为账号真实角色，但签发的公开站令牌 audience 为 jwt.web-audience，
+ * 不能用于 /admin 或内容管理接口。
  */
 @RestController
 @RequestMapping("/web/login")

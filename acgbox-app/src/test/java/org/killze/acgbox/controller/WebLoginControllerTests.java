@@ -35,8 +35,15 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
@@ -49,6 +56,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +65,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -75,19 +85,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 公开站邮箱密码与邮箱验证码登录测试，使用真实 JWT 安全链，Redis、邮件和数据库使用模拟对象。
+ * 公开站邮箱密码与邮箱验证码登录、公开站与管理端 JWT 隔离测试。
+ *
+ * 使用真实 Spring Security 过滤器链；Redis、邮件和数据库使用模拟对象，不连接真实服务。
  */
 @SpringJUnitWebConfig(WebLoginControllerTests.TestConfig.class)
 @TestPropertySource(properties = {
         "jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
         "jwt.issuer=acgbox-admin",
         "jwt.audience=acgbox-admin",
+        "jwt.web-audience=acgbox-web",
         "jwt.expiration=7200",
         "account-email.enabled=true",
         "account-email.from=noreply@example.com"
 })
 class WebLoginControllerTests {
 
+    private static final String SECRET = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     private static final String EMAIL = "Reader@Example.com";
     private static final String PASSWORD = "Reader-Pass-1";
     private static final String PASSWORD_BODY =
@@ -97,8 +111,12 @@ class WebLoginControllerTests {
     @Autowired
     private WebApplicationContext context;
 
+    /** 管理端解码器，只接受 jwt.audience。 */
     @Autowired
     private JwtDecoder jwtDecoder;
+
+    @Autowired
+    private JwtEncoder jwtEncoder;
 
     @Autowired
     private EmailVerificationServiceImpl emailVerificationService;
@@ -118,6 +136,8 @@ class WebLoginControllerTests {
     private MockMvc mockMvc;
     private UserAccount account;
     private Map<String, String> digests;
+    /** 仅用于读取公开站令牌声明，不配置受众校验；受众隔离由管理端解码器验证。 */
+    private JwtDecoder claimsDecoder;
 
     @BeforeEach
     void setUp() {
@@ -151,74 +171,141 @@ class WebLoginControllerTests {
                     return 1L;
                 });
         ReflectionTestUtils.setField(emailVerificationService, "enabled", true);
+        claimsDecoder = NimbusJwtDecoder.withSecretKey(new JwtConfig().secretKey(SECRET))
+                .macAlgorithm(MacAlgorithm.HS256).build();
         mockMvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
     }
 
-    @Test
-    void shouldLoginNormalUserAnonymouslyAndRejectUserTokenOnManagementApi() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"USER", "EDITOR", "ADMIN"})
+    void shouldLoginEachRoleWithPasswordAndRejectWebTokenOnManagementApi(String role) throws Exception {
+        account.setRole(role);
+
         MvcResult result = mockMvc.perform(post("/web/login/email-password")
                         .contentType(MediaType.APPLICATION_JSON).content(PASSWORD_BODY))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.id").value(2))
                 .andExpect(jsonPath("$.data.username").value("Reader"))
-                .andExpect(jsonPath("$.data.role").value("USER"))
+                .andExpect(jsonPath("$.data.role").value(role))
                 .andExpect(jsonPath("$.data.expiresIn").value(7200))
                 .andExpect(jsonPath("$.data.passwordHash").doesNotExist())
-                .andExpect(jsonPath("$.data.verificationCode").doesNotExist())
                 .andReturn();
 
-        String token = JsonPath.read(result.getResponse().getContentAsString(), "$.data.token");
-        Jwt jwt = jwtDecoder.decode(token);
+        String token = readToken(result);
+        Jwt jwt = claimsDecoder.decode(token);
         assertEquals("2", jwt.getSubject());
         assertEquals(7L, ((Number) jwt.getClaim("token_version")).longValue());
-        assertEquals("USER", jwt.getClaimAsString("role"));
+        assertEquals(role, jwt.getClaimAsString("role"));
+        assertTrue(jwt.getAudience().contains("acgbox-web"));
+        assertFalse(jwt.getAudience().contains("acgbox-admin"));
 
-        // 公开站签发的普通用户令牌不能访问管理端资源。
+        // 公开站令牌即使角色是 ADMIN，也不能被管理端解码器接受。
+        assertThrows(JwtException.class, () -> jwtDecoder.decode(token));
         mockMvc.perform(get("/web-login-test/admin").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
-                .andExpect(status().isForbidden());
-        verify(mapper, never()).insert(any(UserAccount.class));
-    }
-
-    @Test
-    void shouldRejectWrongPasswordWithGenericMessage() throws Exception {
-        mockMvc.perform(post("/web/login/email-password").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"email\":\"" + EMAIL + "\",\"password\":\"wrong\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
-                .andExpect(jsonPath("$.message").value("邮箱或密码错误"))
-                .andExpect(jsonPath("$.data.token").doesNotExist());
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/admin/users/web-login-test").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isUnauthorized());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ADMIN", "EDITOR"})
-    void shouldRejectManagementRolesOnPublicLogin(String role) throws Exception {
+    @ValueSource(strings = {"USER", "EDITOR", "ADMIN"})
+    void shouldLoginEachRoleWithCodeAndRejectWebTokenOnManagementApi(String role) throws Exception {
         account.setRole(role);
+        sendCode();
+        String code = readLastMailCode();
+
+        MvcResult result = mockMvc.perform(post("/web/login/email-code").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"" + code + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.role").value(role))
+                .andExpect(jsonPath("$.data.passwordHash").doesNotExist())
+                .andReturn();
+
+        String token = readToken(result);
+        assertEquals(role, claimsDecoder.decode(token).getClaimAsString("role"));
+        assertThrows(JwtException.class, () -> jwtDecoder.decode(token));
+        mockMvc.perform(get("/web-login-test/admin").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldKeepManagementCredentialsIssuedAndAccepted() throws Exception {
+        account.setRole("ADMIN");
+
+        MvcResult result = mockMvc.perform(post("/admin/login/email-password")
+                        .contentType(MediaType.APPLICATION_JSON).content(PASSWORD_BODY))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200)).andReturn();
+        String token = readToken(result);
+
+        // 管理端令牌保持原受众和原权限，公开站路由与后台路由都能正常识别。
+        assertTrue(jwtDecoder.decode(token).getAudience().contains("acgbox-admin"));
+        assertFalse(claimsDecoder.decode(token).getAudience().contains("acgbox-web"));
+        mockMvc.perform(get("/web-login-test/admin").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/admin/users/web-login-test").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldKeepLegacyWebTokenWithManagementAudienceHarmless() throws Exception {
+        // 旧版公开站令牌使用管理端受众且只可能是 USER，本次不做来源区分，仅受角色限制。
+        String token = createLegacyToken("USER");
+
+        assertTrue(jwtDecoder.decode(token).getAudience().contains("acgbox-admin"));
+        mockMvc.perform(get("/web-login-test/admin").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/admin/users/web-login-test").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void shouldRejectDisabledAccountForBothMethods() throws Exception {
+        account.setEnabled(false);
 
         mockMvc.perform(post("/web/login/email-password").contentType(MediaType.APPLICATION_JSON).content(PASSWORD_BODY))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("邮箱或密码错误"))
                 .andExpect(jsonPath("$.data.token").doesNotExist());
+        mockMvc.perform(post("/web/login/email-code/send").contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(post("/web/login/email-code").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"123456\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("验证码错误或已过期，请重新获取"));
+        verifyNoInteractions(redis, mailSender);
     }
 
     @Test
-    void shouldRejectDisabledUserWithGenericMessage() throws Exception {
-        account.setEnabled(false);
+    void shouldRejectWrongPasswordAndUnsupportedRoleWithGenericMessage() throws Exception {
+        mockMvc.perform(post("/web/login/email-password").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + EMAIL + "\",\"password\":\"wrong\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("邮箱或密码错误"));
 
+        account.setRole("GUEST");
         mockMvc.perform(post("/web/login/email-password").contentType(MediaType.APPLICATION_JSON).content(PASSWORD_BODY))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("邮箱或密码错误"));
     }
 
     @Test
-    void shouldRejectUnknownEmailAndDifferentCaseWithGenericMessage() throws Exception {
-        for (String email : List.of("Nobody@Example.com", "reader@example.com")) {
-            mockMvc.perform(post("/web/login/email-password").contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}"))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
-                    .andExpect(jsonPath("$.message").value("邮箱或密码错误"))
+    void shouldNotSendCodeOrExposeAccountState() throws Exception {
+        for (String state : List.of("unknown", "disabled", "GUEST", "case")) {
+            account = UserAccount.builder().id(2L).username("Reader").email(EMAIL)
+                    .passwordHash(account.getPasswordHash()).role("USER").enabled(true).tokenVersion(7L).build();
+            switch (state) {
+                case "unknown" -> account.setEmail("Other@Example.com");
+                case "disabled" -> account.setEnabled(false);
+                case "GUEST" -> account.setRole("GUEST");
+                default -> account.setEmail("reader@example.com");
+            }
+
+            mockMvc.perform(post("/web/login/email-code/send").contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data.token").doesNotExist());
+            verifyNoInteractions(redis, mailSender);
         }
-        verifyNoInteractions(redis, mailSender);
     }
 
     @Test
@@ -230,16 +317,10 @@ class WebLoginControllerTests {
         assertEquals(EMAIL, readLastMail().getTo()[0]);
         assertTrue(readLastMail().getText().contains("使用邮箱验证码登录公开站"));
 
-        MvcResult result = mockMvc.perform(post("/web/login/email-code").contentType(MediaType.APPLICATION_JSON)
+        mockMvc.perform(post("/web/login/email-code").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"" + code + "\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.id").value(2))
-                .andExpect(jsonPath("$.data.role").value("USER"))
-                .andExpect(jsonPath("$.data.expiresIn").value(7200))
-                .andExpect(jsonPath("$.data.passwordHash").doesNotExist())
-                .andReturn();
-        String token = JsonPath.read(result.getResponse().getContentAsString(), "$.data.token");
-        assertEquals("USER", jwtDecoder.decode(token).getClaimAsString("role"));
+                .andExpect(jsonPath("$.data.role").value("USER"));
         assertTrue(digests.isEmpty());
 
         // 验证码一次性消费，重复使用返回统一凭据错误。
@@ -247,26 +328,10 @@ class WebLoginControllerTests {
         verify(mapper, never()).insert(any(UserAccount.class));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"unknown", "disabled", "ADMIN", "EDITOR", "case"})
-    void shouldNotSendCodeOrExposeAccountState(String state) throws Exception {
-        switch (state) {
-            case "unknown" -> account.setEmail("Other@Example.com");
-            case "disabled" -> account.setEnabled(false);
-            case "ADMIN" -> account.setRole("ADMIN");
-            case "EDITOR" -> account.setRole("EDITOR");
-            default -> account.setEmail("reader@example.com");
-        }
-
-        mockMvc.perform(post("/web/login/email-code/send").contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.token").doesNotExist());
-        verifyNoInteractions(redis, mailSender);
-    }
-
     @Test
-    void shouldSendAndLoginAdminCreatedUserWithoutVerifiedEmail() throws Exception {
-        // 管理端创建 USER 时不写 email_verified_at，公开站验证码仍应可用。
+    void shouldSendAndLoginAdminCreatedEditorWithoutVerifiedEmail() throws Exception {
+        // 管理端创建账号时可能录入邮箱但不写 email_verified_at，公开站不额外要求预验证。
+        account.setRole("EDITOR");
         account.setEmailVerifiedAt(null);
 
         sendCode();
@@ -274,7 +339,7 @@ class WebLoginControllerTests {
         mockMvc.perform(post("/web/login/email-code").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"" + code + "\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.role").value("USER"))
+                .andExpect(jsonPath("$.data.role").value("EDITOR"))
                 .andExpect(jsonPath("$.data.token").exists());
         verify(mapper, never()).update(any(UserAccount.class), any());
         verify(mapper, never()).insert(any(UserAccount.class));
@@ -293,7 +358,7 @@ class WebLoginControllerTests {
     void shouldNotConsumeCodeAfterAccountBecomesIneligible() throws Exception {
         sendCode();
         String code = readLastMailCode();
-        account.setRole("ADMIN");
+        account.setEnabled(false);
 
         assertWebLoginRejected(code);
         assertEquals(1, digests.size());
@@ -411,6 +476,26 @@ class WebLoginControllerTests {
         assertTrue(digests.isEmpty());
     }
 
+    /** 使用共享签名密钥构造旧版公开站令牌：管理端受众、USER 角色。 */
+    private String createLegacyToken(String role) {
+        Instant now = Instant.now();
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer("acgbox-admin")
+                .audience(List.of("acgbox-admin"))
+                .subject(account.getId().toString())
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(600))
+                .claim("role", role)
+                .claim("token_version", account.getTokenVersion())
+                .build();
+        return jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims))
+                .getTokenValue();
+    }
+
+    private String readToken(MvcResult result) throws Exception {
+        return JsonPath.read(result.getResponse().getContentAsString(), "$.data.token");
+    }
+
     private void sendCode() throws Exception {
         mockMvc.perform(post("/web/login/email-code/send").contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
@@ -448,13 +533,13 @@ class WebLoginControllerTests {
     }
 
     /**
-     * 仅在本测试上下文注册的管理端接口，用于验证普通用户令牌的权限边界。
+     * 仅在本测试上下文注册的管理端接口，用于验证公开站令牌的权限边界。
      */
     @TestComponent
     @RestController
     static class TestController {
 
-        @GetMapping("/web-login-test/admin")
+        @GetMapping({"/web-login-test/admin", "/admin/users/web-login-test"})
         public String adminContent() {
             return "ok";
         }
