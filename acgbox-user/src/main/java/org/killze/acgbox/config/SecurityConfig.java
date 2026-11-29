@@ -34,7 +34,7 @@ public class SecurityConfig {
         JwtAuthenticationConverter jwtAuthenticationConverter = new JwtAuthenticationConverter();
         jwtAuthenticationConverter.setJwtGrantedAuthoritiesConverter(authoritiesConverter);
 
-        // 仅四个用户端目录读取入口和现有登录入口允许匿名访问。
+        // 仅用户端目录读取入口、管理端登录入口和公开站登录入口允许匿名访问。
         http.authorizeHttpRequests(authorize -> authorize
                 .requestMatchers(HttpMethod.GET, "/web/anime/page", "/web/book/page",
                         "/web/anime/filters", "/web/book/filters",
@@ -44,6 +44,11 @@ public class SecurityConfig {
                         "/admin/login/email-password",
                         "/admin/login/email-code/send",
                         "/admin/login/email-code").permitAll()
+                // 公开站只开放这三个登录入口，其他 /web/** 路径不因此获得匿名权限。
+                .requestMatchers(HttpMethod.POST,
+                        "/web/login/email-password",
+                        "/web/login/email-code/send",
+                        "/web/login/email-code").permitAll()
                 .requestMatchers("/admin/users/**").hasRole("ADMIN")
                 .requestMatchers("/admin/system/**").hasRole("ADMIN")
                 .anyRequest().hasAnyRole("ADMIN", "EDITOR")
