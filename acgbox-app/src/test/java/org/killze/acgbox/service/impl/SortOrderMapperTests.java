@@ -1583,14 +1583,15 @@ class SortOrderMapperTests {
         jdbc.update("DELETE FROM work_visibility WHERE target_type=? AND target_id=1", opposite);
         jdbc.update("INSERT INTO work_visibility VALUES (?,7,FALSE)", opposite);
         if (anime) {
+            jdbc.update("INSERT INTO book_type (id,name) VALUES (2,'漫画')");
             jdbc.update("""
                     INSERT INTO book (id,name,publish_date,book_type_id,adaptation_type_id,region_id,status,created_at,updated_at)
                     VALUES (1,'同 ID 小说','2023-01-01',1,1,3,3,'2024-01-01','2024-01-01'),
-                           (6,'漫画',NULL,1,1,1,3,'2024-01-01','2024-01-01'),
+                           (6,'漫画',NULL,2,1,1,3,'2024-01-01','2024-01-01'),
                            (7,'隐藏书籍','2022-01-01',1,1,1,3,'2024-01-01','2024-01-01')
                     """);
-            jdbc.update("INSERT INTO series_item (series_id,work_type,work_id) VALUES (1,'novel',1),(1,'manga',6),"
-                    + "(1,'book',6),(1,'novel',7),(1,'manga',91)");
+            jdbc.update("INSERT INTO series_item (series_id,work_type,work_id) VALUES (1,'book',1),(1,'book',6),"
+                    + "(1,'book',7),(1,'book',91)");
             jdbc.update("UPDATE anime SET description='动画简介',episode_count=12 WHERE id=1");
         } else {
             jdbc.update("INSERT INTO anime (id,name,air_date,broadcast_type_id) VALUES "
@@ -1630,9 +1631,14 @@ class SortOrderMapperTests {
         assertEquals(2L, related.get(1).path("id").asLong());
         assertEquals(6L, related.get(2).path("id").asLong());
         if (anime) {
-            var legacyBook = catalogResult(mvc, "/web/book/detail/1", java.util.Map.of());
-            assertEquals(1L, legacyBook.path("series").path("id").asLong());
-            assertEquals(3, legacyBook.path("relatedWorks").size());
+            // 小说和漫画都通过书籍关联按系列名查找，隐藏书籍仍不显示。
+            var seriesBooks = catalogResult(mvc, "/web/book/page", java.util.Map.of("keyword", "Moon Series"));
+            assertEquals(2L, seriesBooks.path("total").asLong());
+            assertEquals(1L, seriesBooks.path("rows").get(0).path("bookType").path("id").asLong());
+            assertEquals(2L, seriesBooks.path("rows").get(1).path("bookType").path("id").asLong());
+            var bookDetail = catalogResult(mvc, "/web/book/detail/1", java.util.Map.of());
+            assertEquals(1L, bookDetail.path("series").path("id").asLong());
+            assertEquals(3, bookDetail.path("relatedWorks").size());
         }
 
         var empty = catalogResult(mvc, path + "/detail/4", java.util.Map.of());
@@ -1837,7 +1843,7 @@ class SortOrderMapperTests {
         jdbc.update("""
                 INSERT INTO series_item (series_id,work_type,work_id)
                 VALUES (7,'anime',2),(7,'anime',1),(7,'book',2),(7,'book',1),
-                       (7,'book',3),(7,'anime',99),(7,'manga',1),(8,'anime',3)
+                       (7,'book',3),(7,'anime',99),(8,'anime',3)
                 """);
         var service = new SeriesServiceImpl();
         ReflectionTestUtils.setField(service, "seriesMapper", session.getMapper(SeriesMapper.class));

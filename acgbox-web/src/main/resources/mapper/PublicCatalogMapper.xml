@@ -11,14 +11,6 @@
     </sql>
     <sql id="publicOnly">COALESCE(wv.is_public, TRUE) = TRUE</sql>
 
-    <!-- 保留目录关键词原有匹配；详情与同系列另兼容书籍历史关联标识。 -->
-    <sql id="detailSeriesWorkMatch">
-        <choose>
-            <when test="anime">si.work_type = 'anime'</when>
-            <otherwise>si.work_type IN ('book', 'manga', 'novel')</otherwise>
-        </choose>
-        AND si.work_id = w.id
-    </sql>
     <sql id="typeJoin">
         <choose>
             <when test="anime">LEFT JOIN broadcast_type t ON t.id = w.broadcast_type_id</when>
@@ -93,8 +85,8 @@
         <include refid="catalogFrom"/>
         LEFT JOIN series s ON s.id = (
             SELECT si.series_id FROM series_item si JOIN series existing ON existing.id = si.series_id
-            WHERE <include refid="detailSeriesWorkMatch"/>
-            ORDER BY CASE WHEN si.work_type = <include refid="workType"/> THEN 0 ELSE 1 END, si.id
+            WHERE si.work_type = <include refid="workType"/> AND si.work_id = w.id
+            ORDER BY si.id
             LIMIT 1
         )
         WHERE w.id = #{id} AND <include refid="publicOnly"/>
@@ -109,7 +101,7 @@
         WHERE <include refid="publicOnly"/>
         <if test="excludeId != null">AND w.id != #{excludeId}</if>
         AND EXISTS (SELECT 1 FROM series_item si WHERE si.series_id = #{seriesId}
-                    AND <include refid="detailSeriesWorkMatch"/>)
+                    AND si.work_type = <include refid="workType"/> AND si.work_id = w.id)
     </select>
 
     <select id="selectExternalLinks" resultType="org.killze.acgbox.vo.web.PublicCatalogVO$Link">

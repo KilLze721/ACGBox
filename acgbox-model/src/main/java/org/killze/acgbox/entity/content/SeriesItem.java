@@ -32,7 +32,7 @@ public class SeriesItem {
     private Long seriesId;
 
     /**
-     * 作品类型，例如 anime、manga、novel。
+     * 作品类型，anime 表示动画，book 表示书籍。
      */
     @TableField("work_type")
     private String workType;

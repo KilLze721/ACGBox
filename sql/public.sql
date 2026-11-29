@@ -589,9 +589,9 @@ CREATE TABLE "public"."series_item" (
 ;
 COMMENT ON COLUMN "public"."series_item"."id" IS '系列作品条目ID';
 COMMENT ON COLUMN "public"."series_item"."series_id" IS '系列ID，关联series表';
-COMMENT ON COLUMN "public"."series_item"."work_type" IS '作品类型，例如 anime、manga、novel';
+COMMENT ON COLUMN "public"."series_item"."work_type" IS '作品类型：anime 动画、book 书籍';
 COMMENT ON COLUMN "public"."series_item"."work_id" IS '作品ID，对应work_type指向的作品表主键';
-COMMENT ON TABLE "public"."series_item" IS '系列作品条目表：用于记录系列下包含的动画、漫画、小说等作品';
+COMMENT ON TABLE "public"."series_item" IS '系列作品条目表：用于记录系列下包含的动画和书籍';
 
 -- ----------------------------
 -- Table structure for tag
@@ -1100,7 +1100,7 @@ ALTER TABLE "public"."series_item" ADD CONSTRAINT "series_item_series_work_key" 
 -- ----------------------------
 -- Checks structure for table series_item
 -- ----------------------------
-ALTER TABLE "public"."series_item" ADD CONSTRAINT "series_item_work_type_check" CHECK (work_type::text = ANY (ARRAY['anime'::character varying, 'manga'::character varying, 'novel'::character varying, 'book'::character varying]::text[]));
+ALTER TABLE "public"."series_item" ADD CONSTRAINT "series_item_work_type_check" CHECK (work_type IN ('anime', 'book'));
 
 -- ----------------------------
 -- Primary Key structure for table series_item
