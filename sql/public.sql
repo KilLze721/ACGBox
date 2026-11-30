@@ -12,7 +12,7 @@
  Target Server Version : 160003 (160003)
  File Encoding         : 65001
 
- Date: 24/11/2026 00:18:57
+ Date: 29/11/2026 17:36:24
 */
 
 
@@ -689,14 +689,14 @@ SELECT setval('"public"."adaptation_type_id_seq"', 101, true);
 -- ----------------------------
 ALTER SEQUENCE "public"."alias_id_seq"
 OWNED BY "public"."alias"."id";
-SELECT setval('"public"."alias_id_seq"', 313, true);
+SELECT setval('"public"."alias_id_seq"', 318, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."anime_id_seq"
 OWNED BY "public"."anime"."id";
-SELECT setval('"public"."anime_id_seq"', 673, true);
+SELECT setval('"public"."anime_id_seq"', 724, true);
 
 -- ----------------------------
 -- Alter sequences owned by
@@ -724,42 +724,42 @@ SELECT setval('"public"."broadcast_type_id_seq"', 97, true);
 -- ----------------------------
 ALTER SEQUENCE "public"."company_id_seq"
 OWNED BY "public"."company"."id";
-SELECT setval('"public"."company_id_seq"', 244, true);
+SELECT setval('"public"."company_id_seq"', 260, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."company_relation_id_seq"
 OWNED BY "public"."company_relation"."id";
-SELECT setval('"public"."company_relation_id_seq"', 1012, true);
+SELECT setval('"public"."company_relation_id_seq"', 1191, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."external_link_id_seq"
 OWNED BY "public"."external_link"."id";
-SELECT setval('"public"."external_link_id_seq"', 1190, true);
+SELECT setval('"public"."external_link_id_seq"', 1435, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."person_id_seq"
 OWNED BY "public"."person"."id";
-SELECT setval('"public"."person_id_seq"', 122, true);
+SELECT setval('"public"."person_id_seq"', 146, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."person_relation_id_seq"
 OWNED BY "public"."person_relation"."id";
-SELECT setval('"public"."person_relation_id_seq"', 796, true);
+SELECT setval('"public"."person_relation_id_seq"', 976, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."personal_rating_id_seq"
 OWNED BY "public"."personal_rating"."id";
-SELECT setval('"public"."personal_rating_id_seq"', 546, true);
+SELECT setval('"public"."personal_rating_id_seq"', 596, true);
 
 -- ----------------------------
 -- Alter sequences owned by
@@ -773,28 +773,28 @@ SELECT setval('"public"."region_id_seq"', 95, true);
 -- ----------------------------
 ALTER SEQUENCE "public"."series_id_seq"
 OWNED BY "public"."series"."id";
-SELECT setval('"public"."series_id_seq"', 297, true);
+SELECT setval('"public"."series_id_seq"', 330, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."series_item_id_seq"
 OWNED BY "public"."series_item"."id";
-SELECT setval('"public"."series_item_id_seq"', 1002, true);
+SELECT setval('"public"."series_item_id_seq"', 1183, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."tag_id_seq"
 OWNED BY "public"."tag"."id";
-SELECT setval('"public"."tag_id_seq"', 307, true);
+SELECT setval('"public"."tag_id_seq"', 310, true);
 
 -- ----------------------------
 -- Alter sequences owned by
 -- ----------------------------
 ALTER SEQUENCE "public"."tag_relation_id_seq"
 OWNED BY "public"."tag_relation"."id";
-SELECT setval('"public"."tag_relation_id_seq"', 3071, true);
+SELECT setval('"public"."tag_relation_id_seq"', 3630, true);
 
 -- ----------------------------
 -- Alter sequences owned by
@@ -1100,7 +1100,7 @@ ALTER TABLE "public"."series_item" ADD CONSTRAINT "series_item_series_work_key" 
 -- ----------------------------
 -- Checks structure for table series_item
 -- ----------------------------
-ALTER TABLE "public"."series_item" ADD CONSTRAINT "series_item_work_type_check" CHECK (work_type IN ('anime', 'book'));
+ALTER TABLE "public"."series_item" ADD CONSTRAINT "series_item_work_type_check" CHECK (work_type::text = ANY (ARRAY['anime'::character varying, 'book'::character varying]::text[]));
 
 -- ----------------------------
 -- Primary Key structure for table series_item
