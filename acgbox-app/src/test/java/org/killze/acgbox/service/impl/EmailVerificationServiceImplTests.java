@@ -218,6 +218,123 @@ class EmailVerificationServiceImplTests {
         verifyNoInteractions(mailSender);
     }
 
+    @Test
+    void shouldSendRegisterCodeWithRegisterNamespaceAndSourceLimit() {
+        service.sendRegisterCode("New@Example.com", "203.0.113.9");
+
+        ArgumentCaptor<RedisScript<Long>> scripts = ArgumentCaptor.captor();
+        ArgumentCaptor<List<String>> keys = ArgumentCaptor.captor();
+        ArgumentCaptor<String> args = ArgumentCaptor.forClass(String.class);
+        verify(redis, times(2)).execute(scripts.capture(), keys.capture(), args.capture());
+
+        // 第一次为来源窗口计数，第二次为邮箱冷却、小时额度和验证码摘要。
+        assertEquals(1, keys.getAllValues().get(0).size());
+        assertTrue(keys.getAllValues().get(0).get(0).contains("register:source:"));
+        assertEquals(String.valueOf(10 * 60 * 1000L), args.getAllValues().get(0));
+        assertEquals(3, keys.getAllValues().get(1).size());
+        assertTrue(keys.getAllValues().get(1).get(0).contains("register:"));
+        assertTrue(keys.getAllValues().get(1).get(0).endsWith(":cooldown"));
+        assertTrue(keys.getAllValues().get(1).get(2).endsWith(":code"));
+        assertTrue(keys.getAllValues().get(1).stream().noneMatch(key -> key.contains("@")));
+        assertTrue(keys.getAllValues().get(1).stream().noneMatch(key -> key.contains("{")));
+        assertTrue(scripts.getAllValues().get(1).getScriptAsString().contains("attempts"));
+
+        ArgumentCaptor<SimpleMailMessage> message = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(message.capture());
+        assertEquals("New@Example.com", message.getValue().getTo()[0]);
+        assertTrue(message.getValue().getText().contains("注册 ACGBox 公开站账号"));
+    }
+
+    @Test
+    void shouldRejectRegisterCodeWhenSourceLimitExceeded() {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString())).thenReturn(11L);
+
+        assertError("请求过于频繁，请稍后再试",
+                () -> service.sendRegisterCode("New@Example.com", "203.0.113.9"));
+        verifyNoInteractions(mailSender);
+    }
+
+    @Test
+    void shouldRejectRegisterCodeWhenEmailCooldownActive() {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
+                .thenReturn(1L, 0L);
+
+        assertError("验证码发送过于频繁，请 60 秒后重试",
+                () -> service.sendRegisterCode("New@Example.com", "203.0.113.9"));
+        verifyNoInteractions(mailSender);
+    }
+
+    @Test
+    void shouldVerifyRegisterCodeWithCaseInsensitiveEmailNamespace() {
+        service.verifyAndConsumeRegisterCode("New@Example.com", "123456");
+        service.verifyAndConsumeRegisterCode("new@example.com", "123456");
+
+        ArgumentCaptor<List<String>> keys = ArgumentCaptor.captor();
+        ArgumentCaptor<String> digests = ArgumentCaptor.forClass(String.class);
+        verify(redis, times(2)).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                keys.capture(), digests.capture());
+        assertEquals(keys.getAllValues().get(0), keys.getAllValues().get(1));
+        assertEquals(digests.getAllValues().get(0), digests.getAllValues().get(1));
+        assertTrue(keys.getValue().get(0).contains("register:"));
+        assertFalse(keys.getValue().get(0).contains("@"));
+        assertFalse(keys.getValue().get(0).contains("{"));
+        verifyNoInteractions(mailSender);
+    }
+
+    @Test
+    void shouldRejectWrongRegisterCode() {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString())).thenReturn(0L);
+
+        assertError("验证码错误或已过期，请重新获取",
+                () -> service.verifyAndConsumeRegisterCode("New@Example.com", "123456"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "12345", "abcdef", "１２３４５６"})
+    void shouldRejectMalformedRegisterCodeWithoutRedis(String code) {
+        assertError("验证码必须为 6 位数字",
+                () -> service.verifyAndConsumeRegisterCode("New@Example.com", code));
+        verifyNoInteractions(redis, mailSender);
+    }
+
+    @Test
+    void shouldFailClosedWhenRegisterCodeRedisIsUnavailable() {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
+                .thenThrow(new DataAccessResourceFailureException("offline"));
+
+        assertError("验证码服务暂不可用，请稍后重试",
+                () -> service.sendRegisterCode("New@Example.com", "203.0.113.9"));
+        assertError("验证码服务暂不可用，请稍后重试",
+                () -> service.verifyAndConsumeRegisterCode("New@Example.com", "123456"));
+        verifyNoInteractions(mailSender);
+    }
+
+    @Test
+    void shouldRemoveRegisterCodeWhenMailingFails() {
+        doThrow(new MailSendException("offline")).when(mailSender).send(any(SimpleMailMessage.class));
+
+        assertError("验证码邮件发送失败，请稍后重试",
+                () -> service.sendRegisterCode("New@Example.com", "203.0.113.9"));
+
+        ArgumentCaptor<List<String>> keys = ArgumentCaptor.captor();
+        verify(redis, times(3)).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                keys.capture(), anyString());
+        assertEquals(1, keys.getValue().size());
+        assertTrue(keys.getValue().get(0).contains("register:"));
+        assertTrue(keys.getValue().get(0).endsWith(":code"));
+    }
+
+    @Test
+    void shouldRejectRegisterCodeOperationsWhenFeatureIsDisabled() {
+        ReflectionTestUtils.setField(service, "enabled", false);
+
+        assertError("邮箱验证码功能尚未启用",
+                () -> service.sendRegisterCode("New@Example.com", "203.0.113.9"));
+        assertError("邮箱验证码功能尚未启用",
+                () -> service.verifyAndConsumeRegisterCode("New@Example.com", "123456"));
+        verifyNoInteractions(redis, mailSender);
+    }
+
     private void assertError(String message, Runnable action) {
         assertEquals(message, assertThrows(BusinessException.class, action::run).getMessage());
     }

@@ -49,6 +49,10 @@ public class SecurityConfig {
                         "/web/login/email-password",
                         "/web/login/email-code/send",
                         "/web/login/email-code").permitAll()
+                // 公开站注册只开放这两个入口，其他 /web/** 路径不因此获得匿名权限。
+                .requestMatchers(HttpMethod.POST,
+                        "/web/register/email-code/send",
+                        "/web/register").permitAll()
                 .requestMatchers("/admin/users/**").hasRole("ADMIN")
                 .requestMatchers("/admin/system/**").hasRole("ADMIN")
                 .anyRequest().hasAnyRole("ADMIN", "EDITOR")

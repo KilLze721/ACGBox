@@ -38,8 +38,21 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
     private static final RedisScript<Long> RESERVE_SCRIPT = loadScript("redis/account-email/reserve.lua");
     private static final RedisScript<Long> VERIFY_SCRIPT = loadScript("redis/account-email/verify.lua");
     private static final RedisScript<Long> REMOVE_SCRIPT = loadScript("redis/account-email/remove.lua");
+    private static final RedisScript<Long> LIMIT_SCRIPT = loadScript("redis/account-email/limit.lua");
     private static final RedisScript<Long> SAVE_CHANGE_TOKEN_SCRIPT = loadScript("redis/account-email/save-change-token.lua");
     private static final RedisScript<Long> VERIFY_CHANGE_TOKEN_SCRIPT = loadScript("redis/account-email/verify-change-token.lua");
+
+    /**
+     * 公开站注册验证码的 Redis 键前缀，不包含账号 ID，与账号用途的命名空间分离。
+     */
+    private static final String REGISTER_KEY_PREFIX = "acgbox:account-email:register:";
+
+    /**
+     * 单个请求来源在 10 分钟内最多触发 10 次注册发码，避免匿名批量请求。
+     */
+    private static final int REGISTER_SOURCE_LIMIT = 10;
+
+    private static final long REGISTER_SOURCE_WINDOW_MILLIS = 10 * 60 * 1000L;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -97,23 +110,86 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
             throw new BusinessException("验证码服务暂不可用，请稍后重试");
         }
 
-        SimpleMailMessage message = new SimpleMailMessage();
-        message.setFrom(from);
-        message.setTo(email);
-        message.setSubject("ACGBox 账号邮箱验证码");
-        message.setText("您正在" + operation + "，验证码为：" + code
-                + "。验证码 5 分钟内有效，只能使用一次，请勿向他人提供。若非本人操作，请忽略此邮件并检查账号安全。");
+        deliverCodeMail(mailSender, operation, email, code, key, digest, "账号 ID：" + id);
+    }
+
+    /**
+     * 公开站注册验证码：先按请求来源限流，再按邮箱执行 60 秒冷却和每小时额度，
+     * Redis 键使用注册命名空间和邮箱摘要，不包含任何账号 ID。
+     */
+    @Override
+    public void sendRegisterCode(String email, String source) {
+        checkEnabled();
+        if (!StringUtils.hasText(email)) {
+            throw new BusinessException("注册邮箱不能为空");
+        }
+        JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
+        if (mailSender == null || !StringUtils.hasText(from)) {
+            throw new BusinessException("邮件服务尚未配置");
+        }
+        String sourceDigest = sha256Hex(StringUtils.hasText(source) ? source.trim() : "unknown");
+        Long sourceCount;
         try {
-            mailSender.send(message);
-        } catch (MailException exception) {
-            // 发送失败时仅删除本次摘要，保留限流计数，避免故障期间被重复触发发信。
-            try {
-                stringRedisTemplate.execute(REMOVE_SCRIPT, List.of(key), digest);
-            } catch (DataAccessException cleanupException) {
-                log.warn("邮件发送失败后的验证码清理未完成，账号 ID：{}", id);
-            }
-            log.warn("邮箱验证码发送失败，账号 ID：{}，异常类型：{}", id, exception.getClass().getSimpleName());
-            throw new BusinessException("验证码邮件发送失败，请稍后重试");
+            sourceCount = stringRedisTemplate.execute(LIMIT_SCRIPT,
+                    List.of(REGISTER_KEY_PREFIX + "source:" + sourceDigest),
+                    String.valueOf(REGISTER_SOURCE_WINDOW_MILLIS));
+        } catch (DataAccessException exception) {
+            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        }
+        if (sourceCount == null) {
+            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        }
+        if (sourceCount > REGISTER_SOURCE_LIMIT) {
+            throw new BusinessException("请求过于频繁，请稍后再试");
+        }
+
+        // 注册验证码按小写邮箱归属，同一邮箱不同大小写共用冷却、额度和验证码。
+        String emailDigest = sha256Hex(email.trim().toLowerCase(Locale.ROOT));
+        String prefix = REGISTER_KEY_PREFIX + emailDigest + ":";
+        String key = prefix + "code";
+        String code = String.format(Locale.ROOT, "%06d", secureRandom.nextInt(1_000_000));
+        String digest = createDigest(key, code);
+        Long result;
+        try {
+            result = stringRedisTemplate.execute(RESERVE_SCRIPT,
+                    List.of(prefix + "cooldown", prefix + "hourly", key), digest);
+        } catch (DataAccessException exception) {
+            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        }
+        if (Long.valueOf(0L).equals(result)) {
+            throw new BusinessException("验证码发送过于频繁，请 60 秒后重试");
+        }
+        if (Long.valueOf(-1L).equals(result)) {
+            throw new BusinessException("验证码发送次数已达上限，请稍后重试");
+        }
+        if (!Long.valueOf(1L).equals(result)) {
+            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        }
+
+        deliverCodeMail(mailSender, "注册 ACGBox 公开站账号", email, code, key, digest, "注册流程");
+    }
+
+    /**
+     * 注册验证码与登录、绑定等用途使用不同 Redis 键，任何用途的验证码都不能互相代替。
+     */
+    @Override
+    public void verifyAndConsumeRegisterCode(String email, String code) {
+        checkEnabled();
+        if (!StringUtils.hasText(email)) {
+            throw new BusinessException("注册邮箱不能为空");
+        }
+        if (code == null || !code.matches("[0-9]{6}")) {
+            throw new BusinessException("验证码必须为 6 位数字");
+        }
+        String key = registerCodeKey(email);
+        Long result;
+        try {
+            result = stringRedisTemplate.execute(VERIFY_SCRIPT, List.of(key), createDigest(key, code));
+        } catch (DataAccessException exception) {
+            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        }
+        if (!Long.valueOf(1L).equals(result)) {
+            throw new BusinessException("验证码错误或已过期，请重新获取");
         }
     }
 
@@ -190,16 +266,54 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
     }
 
     /**
+     * 组装并发送验证码邮件；发送失败时只删除本次摘要并保留限流计数。
+     */
+    private void deliverCodeMail(JavaMailSender mailSender, String operation, String email, String code,
+                                 String codeKey, String digest, String logContext) {
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(from);
+        message.setTo(email);
+        message.setSubject("ACGBox 账号邮箱验证码");
+        message.setText("您正在" + operation + "，验证码为：" + code
+                + "。验证码 5 分钟内有效，只能使用一次，请勿向他人提供。若非本人操作，请忽略此邮件并检查账号安全。");
+        try {
+            mailSender.send(message);
+        } catch (MailException exception) {
+            // 发送失败时仅删除本次摘要，保留限流计数，避免故障期间被重复触发发信。
+            try {
+                stringRedisTemplate.execute(REMOVE_SCRIPT, List.of(codeKey), digest);
+            } catch (DataAccessException cleanupException) {
+                log.warn("邮件发送失败后的验证码清理未完成，{}", logContext);
+            }
+            log.warn("邮箱验证码发送失败，{}，异常类型：{}", logContext, exception.getClass().getSimpleName());
+            throw new BusinessException("验证码邮件发送失败，请稍后重试");
+        }
+    }
+
+    /**
+     * 注册验证码只按邮箱归属，使用注册命名空间，避免复用账号 ID 或账号用途的键。
+     */
+    private String registerCodeKey(String email) {
+        return REGISTER_KEY_PREFIX + sha256Hex(email.trim().toLowerCase(Locale.ROOT)) + ":code";
+    }
+
+    /**
+     * 生成不暴露原文的 SHA-256 十六进制摘要，用于 Redis 键。
+     */
+    private String sha256Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException exception) {
+            throw new IllegalStateException("无法生成摘要", exception);
+        }
+    }
+
+    /**
      * 同一账号的键使用相同哈希槽，邮箱摘要保留大小写差异且不在键中暴露邮箱。
      */
     private String buildKey(Long id, Long tokenVersion, String purpose, String email) {
-        try {
-            String emailDigest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(email.getBytes(StandardCharsets.UTF_8)));
-            return "acgbox:account-email:{" + id + "}:code:" + tokenVersion + ":" + purpose + ":" + emailDigest;
-        } catch (GeneralSecurityException exception) {
-            throw new IllegalStateException("无法生成邮箱摘要", exception);
-        }
+        return "acgbox:account-email:{" + id + "}:code:" + tokenVersion + ":" + purpose + ":" + sha256Hex(email);
     }
 
     /**

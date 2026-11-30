@@ -27,6 +27,25 @@ public interface EmailVerificationService {
     void verifyAndConsume(Long id, Long tokenVersion, String purpose, String email, String code);
 
     /**
+     * 按邮箱和服务端来源限流后发送公开站注册验证码。
+     *
+     * 注册时账号尚不存在，验证码按注册用途和邮箱单独保存，不绑定账号 ID，
+     * 不能与登录、绑定或换绑用途的验证码互相代替。
+     *
+     * @param email 接收验证码的邮箱
+     * @param source 服务端解析的请求来源，用于匿名发码限流
+     */
+    void sendRegisterCode(String email, String source);
+
+    /**
+     * 校验并一次性消费公开站注册验证码，错误次数达到上限后使其失效。
+     *
+     * @param email 注册邮箱
+     * @param code 邮箱验证码
+     */
+    void verifyAndConsumeRegisterCode(String email, String code);
+
+    /**
      * 原邮箱验证成功后生成有效期五分钟的换绑凭证，新的凭证覆盖旧凭证。
      *
      * @param id 当前登录账号 ID
