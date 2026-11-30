@@ -2,7 +2,6 @@ package org.killze.acgbox.dto.web;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import lombok.ToString;
@@ -17,7 +16,7 @@ import lombok.ToString;
 public class WebRegisterDTO {
 
     /**
-     * 注册邮箱，服务层去除首尾空格后按大小写不敏感唯一保存。
+     * 注册邮箱，去除首尾空格后按原始大小写精确匹配。
      */
     @NotBlank(message = "注册邮箱不能为空")
     @Email(message = "邮箱格式不正确")
@@ -27,8 +26,6 @@ public class WebRegisterDTO {
     /**
      * 注册验证码，6 位半角数字。
      */
-    @NotBlank(message = "验证码不能为空")
-    @Pattern(regexp = "[0-9]{6}", message = "验证码必须为 6 位数字")
     @ToString.Exclude
     private String verificationCode;
 
@@ -38,4 +35,9 @@ public class WebRegisterDTO {
     @NotBlank(message = "密码不能为空")
     @ToString.Exclude
     private String password;
+
+    /** 校验邮箱格式前去除首尾空格，不转换大小写。 */
+    public void setEmail(String email) {
+        this.email = email == null ? null : email.trim();
+    }
 }

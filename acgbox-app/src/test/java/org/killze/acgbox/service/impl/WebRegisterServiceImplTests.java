@@ -147,7 +147,8 @@ class WebRegisterServiceImplTests {
         );
 
         assertEquals("该邮箱已注册，请直接登录", exception.getMessage());
-        verifyNoInteractions(emailVerificationService, registerAccountWriter, jwtService);
+        verify(emailVerificationService).rejectWebCode("WEB_REGISTER", "New@Example.com");
+        verifyNoInteractions(registerAccountWriter, jwtService);
     }
 
     @Test

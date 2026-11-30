@@ -16,6 +16,11 @@
     <name>acgbox-model</name>
 
     <dependencies>
+        <!-- 公开接口可按契约省略可选响应字段。 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-core</artifactId>

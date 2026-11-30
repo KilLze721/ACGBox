@@ -107,6 +107,29 @@ account-email:
   # 未定义 ACGBOX_MAIL_FROM 时回退为发信账号；显式设置为空字符串时不会回退。
   from: ${ACGBOX_MAIL_FROM:${ACGBOX_MAIL_USERNAME:}}
 
+# 公开站人机验证与邮箱验证码提交保护；不影响管理端。
+web-auth:
+  captcha:
+    enabled: ${ACGBOX_WEB_CAPTCHA_ENABLED:false}
+    secret-id: ${ACGBOX_WEB_CAPTCHA_SECRET_ID:}
+    secret-key: ${ACGBOX_WEB_CAPTCHA_SECRET_KEY:}
+    # 三个动作使用不同的腾讯云验证码应用；各应用密钥只在后端配置。
+    register-code:
+      app-id: ${ACGBOX_WEB_CAPTCHA_REGISTER_APP_ID:}
+      app-secret: ${ACGBOX_WEB_CAPTCHA_REGISTER_APP_SECRET:}
+    login-code:
+      app-id: ${ACGBOX_WEB_CAPTCHA_LOGIN_APP_ID:}
+      app-secret: ${ACGBOX_WEB_CAPTCHA_LOGIN_APP_SECRET:}
+    password-retry:
+      app-id: ${ACGBOX_WEB_CAPTCHA_PASSWORD_APP_ID:}
+      app-secret: ${ACGBOX_WEB_CAPTCHA_PASSWORD_APP_SECRET:}
+  otp:
+    # 注册和验证码登录共用来源额度；精确邮箱失败按用途独立计数。
+    source-limit: ${ACGBOX_WEB_OTP_SOURCE_LIMIT:20}
+    source-window-seconds: ${ACGBOX_WEB_OTP_SOURCE_WINDOW_SECONDS:60}
+    email-limit: ${ACGBOX_WEB_OTP_EMAIL_LIMIT:10}
+    email-window-seconds: ${ACGBOX_WEB_OTP_EMAIL_WINDOW_SECONDS:600}
+
 # JWT 配置，由 JwtConfig 负责校验，管理端与公开站分别签发和校验。
 jwt:
   # HS256 签名密钥的 Base64 文本，解码后至少 32 字节，必须通过私有配置等来源提供。

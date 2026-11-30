@@ -26,4 +26,17 @@ public class WebLoginEmailPasswordDTO {
     @NotBlank(message = "登录密码不能为空")
     @ToString.Exclude
     private String password;
+
+    /** 腾讯云前端回调票据，须由服务端按动作重新校验。 */
+    @ToString.Exclude
+    private String captchaTicket;
+
+    /** 与票据成对提交的随机字符串。 */
+    @ToString.Exclude
+    private String captchaRandstr;
+
+    /** 校验邮箱格式前去除首尾空格，不转换大小写。 */
+    public void setEmail(String email) {
+        this.email = email == null ? null : email.trim();
+    }
 }

@@ -16,6 +16,12 @@
     <name>acgbox-user</name>
 
     <dependencies>
+        <!-- 复用腾讯云通用 SDK 的云 API 签名和 HTTPS 请求能力。 -->
+        <dependency>
+            <groupId>com.tencentcloudapi</groupId>
+            <artifactId>tencentcloud-sdk-java-common</artifactId>
+            <version>3.1.1138</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-mail</artifactId>

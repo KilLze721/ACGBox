@@ -38,7 +38,8 @@ public class SecurityConfig {
         http.authorizeHttpRequests(authorize -> authorize
                 .requestMatchers(HttpMethod.GET, "/web/anime/page", "/web/book/page",
                         "/web/anime/filters", "/web/book/filters",
-                        "/web/anime/detail/{id}", "/web/book/detail/{id}").permitAll()
+                        "/web/anime/detail/{id}", "/web/book/detail/{id}",
+                        "/web/auth/captcha-config").permitAll()
                 .requestMatchers(HttpMethod.POST,
                         "/admin/login/username",
                         "/admin/login/email-password",

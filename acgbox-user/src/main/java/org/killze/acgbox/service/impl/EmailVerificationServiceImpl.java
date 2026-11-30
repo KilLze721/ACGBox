@@ -2,6 +2,7 @@ package org.killze.acgbox.service.impl;
 
 import lombok.extern.slf4j.Slf4j;
 import org.killze.acgbox.exception.BusinessException;
+import org.killze.acgbox.exception.WebAuthException;
 import org.killze.acgbox.service.EmailVerificationService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +38,7 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
 
     private static final RedisScript<Long> RESERVE_SCRIPT = loadScript("redis/account-email/reserve.lua");
     private static final RedisScript<Long> VERIFY_SCRIPT = loadScript("redis/account-email/verify.lua");
+    private static final RedisScript<Long> VERIFY_WEB_OTP = loadScript("redis/web-auth/verify-otp.lua");
     private static final RedisScript<Long> REMOVE_SCRIPT = loadScript("redis/account-email/remove.lua");
     private static final RedisScript<Long> LIMIT_SCRIPT = loadScript("redis/account-email/limit.lua");
     private static final RedisScript<Long> SAVE_CHANGE_TOKEN_SCRIPT = loadScript("redis/account-email/save-change-token.lua");
@@ -73,6 +75,13 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
 
     @Value("${account-email.from:}")
     private String from;
+
+    /** 公开站邮箱累计失败限制，与单码错误次数和发码冷却独立。 */
+    @Value("${web-auth.otp.email-limit:10}")
+    private int webEmailLimit = 10;
+
+    @Value("${web-auth.otp.email-window-seconds:600}")
+    private long webEmailWindow = 600;
 
     /**
      * 先原子检查发送额度并保存摘要，再发送验证码邮件。
@@ -181,19 +190,7 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
         if (!StringUtils.hasText(email)) {
             throw new BusinessException("注册邮箱不能为空");
         }
-        if (code == null || !code.matches("[0-9]{6}")) {
-            throw new BusinessException("验证码必须为 6 位数字");
-        }
-        String key = registerCodeKey(email);
-        Long result;
-        try {
-            result = stringRedisTemplate.execute(VERIFY_SCRIPT, List.of(key), createDigest(key, code));
-        } catch (DataAccessException exception) {
-            throw new BusinessException("验证码服务暂不可用，请稍后重试");
-        }
-        if (!Long.valueOf(1L).equals(result)) {
-            throw new BusinessException("验证码错误或已过期，请重新获取");
-        }
+        verifyWebOtp("WEB_REGISTER", email, registerCodeKey(email), code);
     }
 
     /**
@@ -202,6 +199,10 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
     @Override
     public void verifyAndConsume(Long id, Long tokenVersion, String purpose, String email, String code) {
         checkEnabled();
+        if ("WEB_LOGIN".equals(purpose)) {
+            verifyWebOtp(purpose, email, buildKey(id, tokenVersion, purpose, email), code);
+            return;
+        }
         if (code == null || !code.matches("[0-9]{6}")) {
             throw new BusinessException("验证码必须为 6 位数字");
         }
@@ -215,6 +216,40 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
         if (!Long.valueOf(1L).equals(result)) {
             throw new BusinessException("验证码错误或已过期，请重新获取");
         }
+    }
+
+    /** 没有可验的账号也占用失败次数，但不会读取或消费已有验证码。 */
+    @Override
+    public void rejectWebCode(String purpose, String email) {
+        executeWebOtp(purpose, email, null, "");
+    }
+
+    /** 即使验证码不存在或格式错误，仍按精确邮箱和用途累计失败。 */
+    private void verifyWebOtp(String purpose, String email, String key, String code) {
+        boolean valid = code != null && code.matches("[0-9]{6}");
+        String digest = valid ? createDigest(key, code) : "";
+        long result = executeWebOtp(purpose, email, valid ? key : null, digest);
+        if (result == 0) throw new BusinessException(valid ? "验证码错误或已过期，请重新获取"
+                : StringUtils.hasText(code) ? "验证码必须为 6 位数字" : "验证码不能为空");
+    }
+
+    /** 与现有验证码键在同一 Redis 实例执行，成功消费时原子清除累计失败。 */
+    private long executeWebOtp(String purpose, String email, String codeKey, String digest) {
+        String failureKey = "acgbox:web-auth:otp:email:" + purpose + ":" + sha256Hex(email.trim());
+        var keys = codeKey == null ? List.of(failureKey) : List.of(failureKey, codeKey);
+        Long result;
+        try {
+            if (webEmailLimit < 1 || webEmailWindow < 1) {
+                throw new BusinessException("验证码服务暂不可用，请稍后重试");
+            }
+            result = stringRedisTemplate.execute(VERIFY_WEB_OTP, keys, digest,
+                    Integer.toString(webEmailLimit), Long.toString(webEmailWindow));
+        } catch (DataAccessException exception) {
+            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        }
+        if (result == null || result < 0) throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        if (result > 1) throw WebAuthException.throttled(result - 1);
+        return result;
     }
 
     /**

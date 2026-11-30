@@ -63,6 +63,8 @@ class EmailVerificationServiceImplTests {
                 .thenReturn(1L);
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString(), anyString()))
                 .thenReturn(1L);
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString(), anyString(), anyString()))
+                .thenReturn(1L);
     }
 
     @Test
@@ -273,18 +275,19 @@ class EmailVerificationServiceImplTests {
         ArgumentCaptor<List<String>> keys = ArgumentCaptor.captor();
         ArgumentCaptor<String> digests = ArgumentCaptor.forClass(String.class);
         verify(redis, times(2)).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
-                keys.capture(), digests.capture());
+                keys.capture(), digests.capture(), anyString(), anyString());
         assertNotEquals(keys.getAllValues().get(0), keys.getAllValues().get(1));
         assertNotEquals(digests.getAllValues().get(0), digests.getAllValues().get(1));
-        assertTrue(keys.getValue().get(0).contains("register:v2:"));
-        assertFalse(keys.getValue().get(0).contains("@"));
-        assertFalse(keys.getValue().get(0).contains("{"));
+        assertTrue(keys.getValue().get(1).contains("register:v2:"));
+        assertFalse(keys.getValue().get(1).contains("@"));
+        assertFalse(keys.getValue().get(1).contains("{"));
         verifyNoInteractions(mailSender);
     }
 
     @Test
     void shouldRejectWrongRegisterCode() {
-        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString())).thenReturn(0L);
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString())).thenReturn(0L);
 
         assertError("验证码错误或已过期，请重新获取",
                 () -> service.verifyAndConsumeRegisterCode("New@Example.com", "123456"));
@@ -292,15 +295,19 @@ class EmailVerificationServiceImplTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"", "12345", "abcdef", "１２３４５６"})
-    void shouldRejectMalformedRegisterCodeWithoutRedis(String code) {
-        assertError("验证码必须为 6 位数字",
+    void shouldRejectMalformedRegisterCodeAndCountEmailFailure(String code) {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString())).thenReturn(0L);
+        assertError(code.isEmpty() ? "验证码不能为空" : "验证码必须为 6 位数字",
                 () -> service.verifyAndConsumeRegisterCode("New@Example.com", code));
-        verifyNoInteractions(redis, mailSender);
+        verifyNoInteractions(mailSender);
     }
 
     @Test
     void shouldFailClosedWhenRegisterCodeRedisIsUnavailable() {
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
+                .thenThrow(new DataAccessResourceFailureException("offline"));
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString(), anyString(), anyString()))
                 .thenThrow(new DataAccessResourceFailureException("offline"));
 
         assertError("验证码服务暂不可用，请稍后重试",

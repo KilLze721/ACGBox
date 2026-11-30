@@ -5,6 +5,7 @@ import org.killze.acgbox.dto.web.WebLoginEmailCodeDTO;
 import org.killze.acgbox.dto.web.WebLoginEmailPasswordDTO;
 import org.killze.acgbox.entity.user.UserAccount;
 import org.killze.acgbox.exception.BusinessException;
+import org.killze.acgbox.exception.WebAuthException;
 import org.killze.acgbox.mapper.UserAccountMapper;
 import org.killze.acgbox.service.EmailVerificationService;
 import org.killze.acgbox.service.JwtService;
@@ -76,7 +77,7 @@ public class WebLoginServiceImpl implements WebLoginService {
                 || !passwordEncoder.matches(loginDTO.getPassword(), userAccount.getPasswordHash())
                 || !Boolean.TRUE.equals(userAccount.getEnabled())
                 || !ALLOWED_ROLES.contains(userAccount.getRole())) {
-            throw new BusinessException("邮箱或密码错误");
+            throw WebAuthException.passwordMismatch();
         }
         return createLoginVO(userAccount);
     }
@@ -107,10 +108,16 @@ public class WebLoginServiceImpl implements WebLoginService {
     @Override
     public LoginVO loginByEmailCode(WebLoginEmailCodeDTO loginDTO) {
         if (!StringUtils.hasText(loginDTO.getVerificationCode())) {
+            emailVerificationService.rejectWebCode(EMAIL_CODE_PURPOSE, loginDTO.getEmail());
             throw new BusinessException("登录验证码不能为空");
+        }
+        if (!loginDTO.getVerificationCode().matches("[0-9]{6}")) {
+            emailVerificationService.rejectWebCode(EMAIL_CODE_PURPOSE, loginDTO.getEmail());
+            throw new BusinessException("验证码必须为 6 位数字");
         }
         UserAccount userAccount = findEmailCodeAccount(loginDTO.getEmail());
         if (userAccount == null) {
+            emailVerificationService.rejectWebCode(EMAIL_CODE_PURPOSE, loginDTO.getEmail());
             throw new BusinessException("验证码错误或已过期，请重新获取");
         }
         emailVerificationService.verifyAndConsume(userAccount.getId(), userAccount.getTokenVersion(),

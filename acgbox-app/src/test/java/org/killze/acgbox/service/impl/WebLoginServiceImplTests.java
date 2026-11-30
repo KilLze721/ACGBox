@@ -172,7 +172,8 @@ class WebLoginServiceImplTests {
 
         assertEquals("邮箱或密码错误", passwordException.getMessage());
         assertEquals("验证码错误或已过期，请重新获取", codeException.getMessage());
-        verifyNoInteractions(jwtService, emailVerificationService);
+        verify(emailVerificationService).rejectWebCode("WEB_LOGIN", "Reader@Example.com");
+        verifyNoInteractions(jwtService);
     }
 
     @ParameterizedTest
@@ -261,7 +262,8 @@ class WebLoginServiceImplTests {
         );
 
         assertEquals("验证码错误或已过期，请重新获取", exception.getMessage());
-        verifyNoInteractions(emailVerificationService, jwtService);
+        verify(emailVerificationService).rejectWebCode("WEB_LOGIN", "Reader@Example.com");
+        verifyNoInteractions(jwtService);
     }
 
     @ParameterizedTest
@@ -275,7 +277,8 @@ class WebLoginServiceImplTests {
         );
 
         assertEquals("登录验证码不能为空", exception.getMessage());
-        verifyNoInteractions(userAccountMapper, emailVerificationService, jwtService);
+        verify(emailVerificationService).rejectWebCode("WEB_LOGIN", "Reader@Example.com");
+        verifyNoInteractions(userAccountMapper, jwtService);
     }
 
     @Test

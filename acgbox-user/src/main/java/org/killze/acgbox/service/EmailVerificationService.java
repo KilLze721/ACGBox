@@ -45,6 +45,9 @@ public interface EmailVerificationService {
      */
     void verifyAndConsumeRegisterCode(String email, String code);
 
+    /** 注册或登录无法验码时，仅计入对应精确邮箱与用途的累计失败。 */
+    void rejectWebCode(String purpose, String email);
+
     /**
      * 原邮箱验证成功后生成有效期五分钟的换绑凭证，新的凭证覆盖旧凭证。
      *

@@ -6,11 +6,14 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.jayway.jsonpath.JsonPath;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.killze.acgbox.config.JwtConfig;
 import org.killze.acgbox.config.SecurityConfig;
+import org.killze.acgbox.config.WebCaptchaProperties;
+import org.killze.acgbox.config.WebOtpSubmissionConfig;
 import org.killze.acgbox.entity.user.UserAccount;
 import org.killze.acgbox.exception.GlobalExceptionHandler;
 import org.killze.acgbox.mapper.UserAccountMapper;
@@ -18,6 +21,11 @@ import org.killze.acgbox.service.impl.EmailVerificationServiceImpl;
 import org.killze.acgbox.service.impl.JwtServiceImpl;
 import org.killze.acgbox.service.impl.LoginServiceImpl;
 import org.killze.acgbox.service.impl.WebLoginServiceImpl;
+import org.killze.acgbox.service.impl.WebRegisterServiceImpl;
+import org.killze.acgbox.service.impl.RegisterAccountWriter;
+import org.killze.acgbox.service.impl.TencentCaptchaClient;
+import org.killze.acgbox.service.impl.WebCaptchaService;
+import org.killze.acgbox.service.impl.WebOtpSubmissionLimit;
 import org.killze.acgbox.web.controller.PublicCatalogController;
 import org.killze.acgbox.web.service.PublicCatalogService;
 import org.mockito.ArgumentCaptor;
@@ -27,6 +35,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -57,6 +66,7 @@ import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import java.time.Instant;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +88,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.clearInvocations;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -127,6 +140,15 @@ class WebLoginControllerTests {
     @MockitoBean
     private StringRedisTemplate redis;
 
+    @Autowired
+    private WebCaptchaProperties captchaProperties;
+
+    @MockitoBean
+    private TencentCaptchaClient captchaClient;
+
+    @MockitoBean
+    private RegisterAccountWriter registerAccountWriter;
+
     @MockitoBean
     private JavaMailSender mailSender;
 
@@ -136,6 +158,13 @@ class WebLoginControllerTests {
     private MockMvc mockMvc;
     private UserAccount account;
     private Map<String, String> digests;
+    private Map<String, Integer> codeAttempts;
+    private Map<String, Window> windows;
+    private Map<String, Long> expirations;
+    private long seconds;
+
+    /** 模拟时钟使窗口恢复无需实际等待。 */
+    private record Window(int count, long end) { }
     /** 仅用于读取公开站令牌声明，不配置受众校验；受众隔离由管理端解码器验证。 */
     private JwtDecoder claimsDecoder;
 
@@ -155,6 +184,10 @@ class WebLoginControllerTests {
             return account;
         });
         digests = new HashMap<>();
+        codeAttempts = new HashMap<>();
+        windows = new HashMap<>();
+        expirations = new HashMap<>();
+        seconds = 0;
         // 模拟摘要的存取及单次消费，不实际运行 Lua 或访问 Redis。
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
                 .thenAnswer(invocation -> {
@@ -162,6 +195,11 @@ class WebLoginControllerTests {
                     String digest = invocation.getArgument(2);
                     if (keys.size() == 3) {
                         digests.put(keys.get(2), digest);
+                        codeAttempts.remove(keys.get(2));
+                        return 1L;
+                    }
+                    if (keys.getFirst().endsWith(":lease")) {
+                        expirations.remove(keys.getFirst());
                         return 1L;
                     }
                     if (!Objects.equals(digests.get(keys.getFirst()), digest)) {
@@ -170,10 +208,208 @@ class WebLoginControllerTests {
                     digests.remove(keys.getFirst());
                     return 1L;
                 });
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString(), anyString()))
+                .thenAnswer(invocation -> {
+                    List<String> keys = invocation.getArgument(1);
+                    return countAttempt(keys.getFirst(), Integer.parseInt(invocation.getArgument(2)),
+                            Long.parseLong(invocation.getArgument(3)));
+                });
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> {
+                    List<String> keys = invocation.getArgument(1);
+                    String failureKey = keys.getFirst();
+                    int limit = Integer.parseInt(invocation.getArgument(3));
+                    long window = Long.parseLong(invocation.getArgument(4));
+                    Window active = windows.get(failureKey);
+                    if (active != null && active.end() > seconds && active.count() >= limit) return 1L + active.end() - seconds;
+                    if (keys.size() == 2) {
+                        String codeKey = keys.get(1);
+                        String digest = invocation.getArgument(2);
+                        if (Objects.equals(digests.get(codeKey), digest)) {
+                            digests.remove(codeKey);
+                            windows.remove(failureKey);
+                            return 1L;
+                        }
+                        if (digests.containsKey(codeKey) && codeAttempts.merge(codeKey, 1, Integer::sum) >= 5) {
+                            digests.remove(codeKey);
+                        }
+                    }
+                    return countAttempt(failureKey, limit, window);
+                });
         ReflectionTestUtils.setField(emailVerificationService, "enabled", true);
         claimsDecoder = NimbusJwtDecoder.withSecretKey(new JwtConfig().secretKey(SECRET))
                 .macAlgorithm(MacAlgorithm.HS256).build();
         mockMvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+    }
+
+    /** 模拟固定窗口，超额后不更新截止时间。 */
+    private long countAttempt(String key, int limit, long duration) {
+        Window active = windows.get(key);
+        if (active == null || active.end() <= seconds) active = new Window(0, seconds + duration);
+        if (active.count() >= limit) return active.end() - seconds;
+        windows.put(key, new Window(active.count() + 1, active.end()));
+        return 0L;
+    }
+
+    @AfterEach
+    void disableCaptcha() {
+        captchaProperties.setEnabled(false);
+    }
+
+    /** 只使用虚构场景和可控的云端响应，不发起网络调用。 */
+    @SuppressWarnings("unchecked")
+    private void enableCaptcha() {
+        captchaProperties.setEnabled(true);
+        captchaProperties.setSecretId("test-id");
+        captchaProperties.setSecretKey("test-key");
+        List<WebCaptchaProperties.Scene> scenes = List.of(captchaProperties.getRegisterCode(),
+                captchaProperties.getLoginCode(), captchaProperties.getPasswordRetry());
+        for (int index = 0; index < scenes.size(); index++) {
+            scenes.get(index).setAppId(index + 1L);
+            scenes.get(index).setAppSecret("test-app-secret");
+        }
+        when(captchaClient.verify(any(), any(), anyString(), anyString(), anyString())).thenAnswer(invocation -> {
+            WebCaptchaProperties.Scene scene = invocation.getArgument(1);
+            String ticket = invocation.getArgument(2);
+            if (ticket.equals("offline")) throw org.killze.acgbox.exception.WebAuthException.captchaUnavailable();
+            return ticket.startsWith(scene.getAppId() + "-valid");
+        });
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(redis.hasKey(anyString())).thenAnswer(invocation -> expirations.getOrDefault(invocation.getArgument(0), 0L) > seconds);
+        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            if (expirations.getOrDefault(key, 0L) > seconds) return false;
+            expirations.put(key, seconds + invocation.<Duration>getArgument(2).toSeconds());
+            return true;
+        });
+        doAnswer(invocation -> expirations.put(invocation.getArgument(0), seconds + invocation.<Duration>getArgument(2).toSeconds()))
+                .when(values).set(anyString(), anyString(), any(Duration.class));
+        when(redis.delete(anyString())).thenAnswer(invocation -> expirations.remove(invocation.getArgument(0)) != null);
+    }
+
+    /** 为同一路径构造浏览器提交的票据字段。 */
+    private String withTicket(String body, String ticket) {
+        return body.substring(0, body.length() - 1) + ",\"captchaTicket\":\"" + ticket + "\",\"captchaRandstr\":\"@abc\"}";
+    }
+
+    @Test
+    void shouldProtectBothSendEndpointsAndAcceptDirectOtpSubmissions() throws Exception {
+        mockMvc.perform(get("/web/auth/captcha-config")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enabled").value(false)).andExpect(jsonPath("$.data.sceneIds").doesNotExist());
+        mockMvc.perform(post("/web/auth/captcha-config")).andExpect(status().isUnauthorized());
+        enableCaptcha();
+        mockMvc.perform(get("/web/auth/captcha-config")).andExpect(jsonPath("$.data.enabled").value(true))
+                .andExpect(jsonPath("$.data.sceneIds.registerCode").value("1"))
+                .andExpect(jsonPath("$.data.sceneIds.loginCode").value("2"))
+                .andExpect(jsonPath("$.data.sceneIds.passwordRetry").value("3"))
+                .andExpect(jsonPath("$.data.secretKey").doesNotExist());
+        String registerSend = "/web/register/email-code/send";
+        String loginSend = "/web/login/email-code/send";
+        submit(registerSend, SEND_BODY, 4601);
+        submit(loginSend, withTicket(SEND_BODY, "1-valid-register"), 4602);
+        submit(registerSend, withTicket(SEND_BODY, "expired"), 4602);
+        submit(loginSend, withTicket(SEND_BODY, "trerror-fallback"), 4602);
+        submit(loginSend, withTicket(SEND_BODY, "offline"), 4603);
+        verifyNoInteractions(mailSender, mapper);
+
+        submit(registerSend, withTicket(SEND_BODY, "1-valid-register"), 200);
+        String registerCode = readLastMailCode();
+        when(registerAccountWriter.createAccount(anyString(), anyString())).thenReturn(account);
+        submit("/web/register", "{\"email\":\"" + EMAIL + "\",\"password\":\"" + PASSWORD
+                + "\",\"verificationCode\":\"" + registerCode + "\"}", 200);
+        submit(registerSend, withTicket(SEND_BODY, "1-valid-register"), 4602);
+
+        submit(loginSend, withTicket(SEND_BODY, "2-valid-login"), 200);
+        String loginCode = readLastMailCode();
+        submit("/web/login/email-code", otpBody(loginCode), 200);
+        submit("/web/login/email-code", otpBody(loginCode), 500);
+        captchaProperties.getLoginCode().setAppSecret("");
+        submit(loginSend, withTicket(SEND_BODY, "2-valid-another"), 4603);
+        mockMvc.perform(get("/web/auth/captcha-config")).andExpect(jsonPath("$.code").value(4603));
+    }
+
+    @Test
+    void shouldRequireFreshPasswordTicketAfterFirstFailureAndClearItAfterSuccessOrExpiry() throws Exception {
+        enableCaptcha();
+        String path = "/web/login/email-password";
+        submit(path, PASSWORD_BODY, 200);
+        String wrong = PASSWORD_BODY.replace(PASSWORD, "wrong");
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(wrong))
+                .andExpect(jsonPath("$.code").value(4601)).andExpect(jsonPath("$.message").value("邮箱或密码错误"));
+        clearInvocations(mapper);
+        submit(path, PASSWORD_BODY, 4601);
+        submit(path, withTicket(PASSWORD_BODY, "2-valid-wrong-scene"), 4602);
+        submit(path, withTicket(PASSWORD_BODY, "offline"), 4603);
+        verifyNoInteractions(mapper);
+        submit(path, withTicket(wrong, "3-valid-once"), 4601);
+        submit(path, withTicket(PASSWORD_BODY, "3-valid-once"), 4602);
+        submit(path, withTicket(PASSWORD_BODY, "3-valid-new"), 200);
+        submit(path, PASSWORD_BODY, 200);
+        String unknown = PASSWORD_BODY.replace(EMAIL, "reader@Example.com");
+        submit(path, unknown, 4601);
+        submit(path, PASSWORD_BODY, 200);
+        submit(path, wrong, 4601);
+        seconds = 599;
+        submit(path, withTicket(PASSWORD_BODY, "expired"), 4602);
+        seconds = 600;
+        submit(path, PASSWORD_BODY, 200);
+    }
+
+    @Test
+    void shouldShareOtpSourceLimitBeforeBodyParsingAndRecoverAfterWindow() throws Exception {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            String path = attempt % 2 == 0 ? "/web/register" : "/web/login/email-code";
+            mockMvc.perform(post(path).header("X-Forwarded-For", "203.0.113." + attempt)
+                    .contentType(MediaType.APPLICATION_JSON).content(attempt % 2 == 0 ? "{" : "{}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500));
+        }
+        verifyNoInteractions(mapper);
+        expectOtpLimit("/web/login/email-code", otpBody("123456"), 60);
+        seconds = 55;
+        expectOtpLimit("/web/register", "{}", 5);
+        seconds = 60;
+        submit("/web/login/email-code", "{}", 500);
+    }
+
+    @Test
+    void shouldPreserveEmailFailureWindowAcrossResendAndSingleCodeLimit() throws Exception {
+        String submit = "/web/login/email-code";
+        String send = submit + "/send";
+        submit(send, SEND_BODY, 200);
+        String code = readLastMailCode();
+        for (int attempt = 0; attempt < 5; attempt++) {
+            submit(submit, otpBody(code.equals("000000") ? "000001" : "000000"), 500);
+        }
+        submit(submit, otpBody(code), 500);
+        seconds = 60;
+        submit(send, SEND_BODY, 200);
+        code = readLastMailCode();
+        for (int attempt = 0; attempt < 4; attempt++) submit(submit, SEND_BODY, 500);
+        expectOtpLimit(submit, otpBody(code), 540);
+        submit(submit, SEND_BODY.replace(EMAIL, "reader@Example.com"), 500);
+        submit("/web/register", "{\"email\":\"" + EMAIL + "\",\"password\":\"some-password\"}", 500);
+        seconds = 600;
+        submit(send, SEND_BODY, 200);
+        code = readLastMailCode();
+        submit(submit, otpBody(code), 200);
+        submit(submit, otpBody(code), 500);
+    }
+
+    private String otpBody(String code) {
+        return "{\"email\":\" " + EMAIL + " \",\"verificationCode\":\"" + code + "\"}";
+    }
+
+    private void submit(String path, String body, int code) throws Exception {
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(code));
+    }
+
+    private void expectOtpLimit(String path, String body, int seconds) throws Exception {
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value(429))
+                .andExpect(jsonPath("$.message").value("操作过于频繁，请稍后再试"))
+                .andExpect(jsonPath("$.data.retryAfterSeconds").value(seconds));
     }
 
     @ParameterizedTest
@@ -273,7 +509,7 @@ class WebLoginControllerTests {
                         .content("{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"123456\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("验证码错误或已过期，请重新获取"));
-        verifyNoInteractions(redis, mailSender);
+        verifyNoInteractions(mailSender);
     }
 
     @Test
@@ -404,7 +640,7 @@ class WebLoginControllerTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("验证码错误或已过期，请重新获取"));
         verify(mapper, never()).insert(any(UserAccount.class));
-        verifyNoInteractions(redis, mailSender);
+        verifyNoInteractions(mailSender);
     }
 
     @Test
@@ -412,7 +648,7 @@ class WebLoginControllerTests {
         mockMvc.perform(post("/web/login/email-code").contentType(MediaType.APPLICATION_JSON).content(SEND_BODY))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("登录验证码不能为空"));
-        verifyNoInteractions(mapper, redis, mailSender);
+        verifyNoInteractions(mapper, mailSender);
     }
 
     @ParameterizedTest
@@ -528,6 +764,8 @@ class WebLoginControllerTests {
     @Import({SecurityConfig.class, JwtConfig.class, WebLoginController.class, WebLoginServiceImpl.class,
             LoginController.class, LoginServiceImpl.class, JwtServiceImpl.class,
             EmailVerificationServiceImpl.class, GlobalExceptionHandler.class,
+            WebRegisterController.class, WebRegisterServiceImpl.class, WebCaptchaController.class,
+            WebCaptchaProperties.class, WebCaptchaService.class, WebOtpSubmissionConfig.class, WebOtpSubmissionLimit.class,
             PublicCatalogController.class, TestController.class})
     static class TestConfig {
     }

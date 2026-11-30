@@ -80,12 +80,18 @@ public class WebRegisterServiceImpl implements WebRegisterService {
         if (password.getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new BusinessException("密码不能超过 72 个 UTF-8 字节");
         }
+        String code = registerDTO.getVerificationCode();
+        if (!StringUtils.hasText(code) || !code.matches("[0-9]{6}")) {
+            emailVerificationService.rejectWebCode("WEB_REGISTER", email);
+            throw new BusinessException(StringUtils.hasText(code) ? "验证码必须为 6 位数字" : "验证码不能为空");
+        }
         // 已有账号直接提示登录，不消耗验证码，也不重新创建或修改账号。
         if (isEmailRegistered(email)) {
+            emailVerificationService.rejectWebCode("WEB_REGISTER", email);
             throw new BusinessException("该邮箱已注册，请直接登录");
         }
 
-        emailVerificationService.verifyAndConsumeRegisterCode(email, registerDTO.getVerificationCode());
+        emailVerificationService.verifyAndConsumeRegisterCode(email, code);
         String passwordHash = passwordEncoder.encode(password);
         UserAccount userAccount = createAccount(email, passwordHash);
 

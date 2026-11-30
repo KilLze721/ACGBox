@@ -7,6 +7,7 @@ import org.killze.acgbox.dto.web.WebRegisterDTO;
 import org.killze.acgbox.dto.web.WebRegisterEmailCodeDTO;
 import org.killze.acgbox.result.Result;
 import org.killze.acgbox.service.WebRegisterService;
+import org.killze.acgbox.service.impl.WebCaptchaService;
 import org.killze.acgbox.vo.user.LoginVO;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,13 +26,19 @@ public class WebRegisterController {
     @Autowired
     private WebRegisterService webRegisterService;
 
+    @Autowired
+    private WebCaptchaService webCaptchaService;
+
     /**
      * 发送注册验证码，来源取服务端连接的远端地址，不读取客户端转发头。
      */
     @PostMapping("/email-code/send")
     public Result<Void> sendRegisterEmailCode(@Valid @RequestBody WebRegisterEmailCodeDTO registerDTO,
                                               HttpServletRequest request) {
-        webRegisterService.sendEmailCode(registerDTO, request.getRemoteAddr());
+        String source = request.getRemoteAddr();
+        webCaptchaService.verify(WebCaptchaService.Action.REGISTER_CODE,
+                registerDTO.getCaptchaTicket(), registerDTO.getCaptchaRandstr(), source);
+        webRegisterService.sendEmailCode(registerDTO, source);
         return Result.success();
     }
 

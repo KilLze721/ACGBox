@@ -58,6 +58,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -101,6 +102,12 @@ class WebRegisterControllerTests {
 
     @MockitoBean
     private EmailVerificationService emailVerificationService;
+
+    @MockitoBean
+    private org.killze.acgbox.service.impl.TencentCaptchaClient captchaClient;
+
+    @MockitoBean
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
 
     private MockMvc mockMvc;
     private UserAccount registeredAccount;
@@ -260,7 +267,8 @@ class WebRegisterControllerTests {
         mockMvc.perform(post("/web/register").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500));
 
-        verifyNoInteractions(registerAccountWriter, emailVerificationService);
+        verifyNoInteractions(registerAccountWriter);
+        verify(emailVerificationService, never()).verifyAndConsumeRegisterCode(anyString(), anyString());
     }
 
     @ParameterizedTest
@@ -280,6 +288,7 @@ class WebRegisterControllerTests {
     @EnableWebSecurity
     @Import({SecurityConfig.class, JwtConfig.class, WebRegisterController.class, WebRegisterServiceImpl.class,
             WebLoginController.class, WebLoginServiceImpl.class,
+            org.killze.acgbox.config.WebCaptchaProperties.class, org.killze.acgbox.service.impl.WebCaptchaService.class,
             JwtServiceImpl.class, LoginController.class, LoginServiceImpl.class,
             GlobalExceptionHandler.class, TestController.class})
     static class TestConfig {

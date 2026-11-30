@@ -2,7 +2,6 @@ package org.killze.acgbox.dto.web;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import lombok.ToString;
@@ -24,7 +23,19 @@ public class WebLoginEmailCodeDTO {
     /**
      * 登录时填写六位数字验证码，发送验证码时可以不传，必填校验由登录服务执行。
      */
-    @Pattern(regexp = "[0-9]{6}", message = "验证码必须为 6 位数字")
     @ToString.Exclude
     private String verificationCode;
+
+    /** 腾讯云前端回调票据，须由服务端按动作重新校验。 */
+    @ToString.Exclude
+    private String captchaTicket;
+
+    /** 与票据成对提交的随机字符串。 */
+    @ToString.Exclude
+    private String captchaRandstr;
+
+    /** 校验邮箱格式前去除首尾空格，不转换大小写。 */
+    public void setEmail(String email) {
+        this.email = email == null ? null : email.trim();
+    }
 }

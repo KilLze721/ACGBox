@@ -164,15 +164,16 @@ GET /web/book/detail/12
 
 ## 3. 公开站登录与注册
 
-以下路径服务已有的 `USER`、`EDITOR`、`ADMIN` 账号，不提供注册、自动开户、找回密码或第三方登录。游客浏览目录和详情无需登录；登录只签发公开站令牌，本轮不新增受保护的页面或接口。
+公开站支持已有账号登录以及通过邮箱验证码注册普通账号，不提供找回密码或第三方登录。游客浏览目录和详情无需登录；登录和注册只签发公开站令牌。
 
 | 路径 | 方法 | 说明 |
 | --- | --- | --- |
 | `/web/login/email-password` | POST | 邮箱密码登录 |
 | `/web/login/email-code/send` | POST | 发送邮箱登录验证码 |
 | `/web/login/email-code` | POST | 邮箱验证码登录 |
+| `/web/auth/captcha-config` | GET | 公开人机验证配置 |
 
-三个路径只放行准确的 POST，其余方法、子路径和 `/web/` 下其他未公开路径仍需认证。请求体为 `application/json`，响应沿用 `Result<T>`。这三个接口的字段校验失败和业务失败都返回 HTTP 200，由 `code` 区分：`200` 成功，`500` 失败，`message` 为可展示的中文提示；不会返回密码哈希、验证码或邮件内容。
+只放行表中的方法和准确路径，其余未公开路径仍需认证。POST 请求体为 `application/json`，响应沿用 `Result<T>`。普通业务反馈使用 HTTP 200，提交限流使用 HTTP 429，见 [3.6](#36-人机验证与验证码提交保护)。不会返回密码哈希、验证码或邮件内容。
 
 ### 3.1 邮箱密码登录
 
@@ -187,6 +188,7 @@ Content-Type: application/json
 | --- | --- | --- | --- |
 | email | String | 是 | 邮箱格式，最长 254 字符；去除首尾空格后**区分大小写**精确匹配账号邮箱 |
 | password | String | 是 | 按提交原值校验，不去除空格、不转换大小写 |
+| captchaTicket / captchaRandstr | String | 需要挑战时必填 | 来自 `passwordRetry` 场景，首次可以不传 |
 
 ```json
 {
@@ -195,7 +197,7 @@ Content-Type: application/json
 }
 ```
 
-`role` 返回账号真实角色，取值 `USER`、`EDITOR` 或 `ADMIN`。`expiresIn` 为令牌有效期秒数，取后端 `jwt.expiration`（`application.yml` 默认 259200，即 3 天，以部署配置为准）。账号不存在、密码错误、角色不受支持和账号禁用统一返回 `{"code":500,"message":"邮箱或密码错误"}`，不区分具体原因。三种角色都能从公开入口登录，但签发的公开站令牌不能用于管理接口，见 [3.4](#34-用途隔离令牌与角色边界)。
+`role` 返回账号真实角色，取值 `USER`、`EDITOR` 或 `ADMIN`。`expiresIn` 为令牌有效期秒数，取后端 `jwt.expiration`（`application.yml` 默认 259200，即 3 天，以部署配置为准）。账号不存在、密码错误、角色不受支持和账号禁用统一提示「邮箱或密码错误」：关闭人机验证时为 `500`，开启时此类失败为 `4601`。同一精确邮箱随后 10 分钟内先验票再校验密码；重新输错需要新票并重新计时。无效票据和服务故障不校验密码，也不延长窗口；密码登录成功后清除状态。三种角色都能从公开入口登录，但签发的公开站令牌不能用于管理接口，见 [3.4](#34-用途隔离令牌与角色边界)。
 
 ### 3.2 发送邮箱登录验证码
 
@@ -208,6 +210,7 @@ POST /web/login/email-code/send
 | 字段 | 类型 | 必填 | 规则 |
 | --- | --- | --- | --- |
 | email | String | 是 | 与 3.1 相同的邮箱格式和大小写匹配规则 |
+| captchaTicket / captchaRandstr | String | 人机验证开启时必填 | 来自 `loginCode` 场景 |
 
 资格为：账号已存在、已启用、角色为 `USER`、`EDITOR` 或 `ADMIN`，且请求邮箱与账号当前录入的邮箱一致。**不要求 `email_verified_at` 非空**：管理端创建账号时可以录入邮箱但不写该时间，公开站也不额外要求邮箱预验证；发送地址取自账号数据库中的邮箱，成功验证并消费一次性验证码即代表本次登录持有该邮箱，接口不会因此创建账号、修改资料或回写验证时间。
 
@@ -273,6 +276,7 @@ POST /web/register/email-code/send
 | 字段 | 类型 | 必填 | 规则 |
 | --- | --- | --- | --- |
 | email | String | 是 | 邮箱格式，最长 254 字符 |
+| captchaTicket / captchaRandstr | String | 人机验证开启时必填 | 来自 `registerCode` 场景 |
 
 成功统一返回 `{"code":200,"message":"操作成功","data":null}`，不因邮箱是否已注册而变化。已注册邮箱也会走同一受理流程并可能收到验证码，但提交注册时会被拒绝并提示使用登录。
 
@@ -317,7 +321,39 @@ POST /web/register
 - 完全相同的邮箱（仅首尾空格不同视为相同）已存在时返回 `{"code":500,"message":"该邮箱已注册，请直接登录"}`，不会创建或修改账号，也不会消耗验证码；大小写不同的邮箱属于不同地址，可以分别注册。并发提交同一精确邮箱时，由注册事务内按原始值分配的邮箱咨询锁与数据库 email 唯一索引共同保证只创建一个账号。
 - 验证码错误、已过期、已消费、大小写与发码时不一致或用途不符时返回 `{"code":500,"message":"验证码错误或已过期，请重新获取"}`。
 - 注册成功立即返回公开站令牌，`aud` 为 `jwt.web-audience`，只能用于公开站请求，访问管理接口返回 HTTP 401。已有账号仍通过 [3.1](#31-邮箱密码登录) 或 [3.3](#33-邮箱验证码登录) 登录，注册不会修改已有账号。
-- 未配置 SMTP、Redis 或未启用 `account-email` 时，发送验证码与提交注册均返回 `邮箱验证码功能尚未启用`（SMTP 参数缺失时发送返回 `邮件服务尚未配置`）。
+- `account-email` 关闭时不发码和验码；SMTP 参数缺失时发送返回「邮件服务尚未配置」。提交保护依赖 Redis，Redis 不可用时返回「验证码服务暂不可用，请稍后重试」，不会跳过校验。
+
+### 3.6 人机验证与验证码提交保护
+
+匿名调用 `GET /web/auth/captcha-config`。关闭时返回 `{"code":200,"message":"操作成功","data":{"enabled":false}}`；开启且配置完整时示例如下，场景 ID 是字符串：
+
+```json
+{
+  "code": 200, "message": "操作成功",
+  "data": {"enabled": true, "sceneIds": {"registerCode": "10001", "loginCode": "10002", "passwordRetry": "10003"}}
+}
+```
+
+三个动作各用一个独立腾讯云验证码应用。前端只提交回调的 `captchaTicket` 和 `captchaRandstr`，不提交场景 ID；服务端按路径选应用并调用 [腾讯云票据校验](https://cloud.tencent.com/document/api/1110/36926)。每张票只可用一次；无效、过期、跨场景、已使用或仅为容灾的票均不放行。发码通过人机验证后，仍需用邮件内的六位验证码提交注册或验证码登录，这两个请求体及成功响应不变。
+
+| HTTP | Result.code | 前端处理 |
+| --- | --- | --- |
+| 200 | 4601 | 打开当前动作的人机验证；首次密码失败同样使用此码，可展示「邮箱或密码错误」 |
+| 200 | 4602 | 丢弃当前票据，重新发起人机验证 |
+| 200 | 4603 | 验证暂不可用，可稍后重试；开启但配置缺失时配置接口也返回此码 |
+| 429 | 429 | 读取 `data.retryAfterSeconds` 倒计时；响应同时有 `Retry-After` |
+
+```json
+{"code": 429, "message": "操作过于频繁，请稍后再试", "data": {"retryAfterSeconds": 37}}
+```
+
+- `POST /web/register` 与 `POST /web/login/email-code` 按来源共用 **20 次 / 60 秒**，在解析请求体之前占用额度，参数不合法或验证码缺失的请求也占用。
+- 同一精确邮箱、同一用途在 **10 分钟内累计最多 10 次失败**。验证码错误、未填、过期或账号不符合要求均计入；从第一次失败起计时，重发或被拦不会重置或续期，成功验码或窗口到期时清除。仍保留单码 5 分钟、5 次错误即失效及一次性消费。
+- 提交保护与人机验证开关独立。来源取容器解析的远端地址，业务代码不读取客户端自填的转发头。反代后的默认来源可能是代理地址；生产应限制后端只能由可信代理访问、由代理覆盖外部传入的转发头，并配置容器仅信任这些代理，验证获得真实客户端地址后再对外开放。
+
+**部署配置**：本地未配置腾讯云时可保持 `ACGBOX_WEB_CAPTCHA_ENABLED=false`（默认）。生产开启前，在 JAR 外私有配置设置 `ACGBOX_WEB_CAPTCHA_SECRET_ID`、`ACGBOX_WEB_CAPTCHA_SECRET_KEY` 及三组 `ACGBOX_WEB_CAPTCHA_{REGISTER,LOGIN,PASSWORD}_APP_ID` / `_APP_SECRET`，并确认前端域名已在腾讯云配置。只由配置接口公开应用 ID，切勿将 API 密钥或应用密钥放入前端或 Git。配置模板见 `config/application-secrets.example.yml`。
+
+限流可配置为正整数：`ACGBOX_WEB_OTP_SOURCE_LIMIT`（20）、`ACGBOX_WEB_OTP_SOURCE_WINDOW_SECONDS`（60）、`ACGBOX_WEB_OTP_EMAIL_LIMIT`（10）、`ACGBOX_WEB_OTP_EMAIL_WINDOW_SECONDS`（600）。使用项目既有独立 Redis 实例部署，邮箱计数和验码在同一原子脚本执行。SMTP、Redis 与现有验证码配置仍按第 3.2、3.5 节准备。
 
 ## 4. 本地联调
 

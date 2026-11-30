@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
 
 
 /**
@@ -18,6 +19,16 @@ import jakarta.servlet.http.HttpServletRequest;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /** 公开站认证返回稳定业务码；只有提交限流使用 HTTP 429。 */
+    @ExceptionHandler(WebAuthException.class)
+    public ResponseEntity<Result<Map<String, Long>>> handleWebAuthException(WebAuthException exception) {
+        Long retry = exception.getRetryAfterSeconds();
+        var result = Result.<Map<String, Long>>builder().code(exception.getCode()).message(exception.getMessage())
+                .data(retry == null ? null : Map.of("retryAfterSeconds", retry)).build();
+        return retry == null ? ResponseEntity.ok(result)
+                : ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header("Retry-After", retry.toString()).body(result);
+    }
 
     /**
      * 自定义业务异常
