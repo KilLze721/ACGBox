@@ -17,12 +17,12 @@ public interface UserAccountMapper extends BaseMapper<UserAccount> {
     Long selectNextAccountId();
 
     /**
-     * 在注册事务内按邮箱（忽略大小写）加咨询锁，串行化同一邮箱的并发注册。
+     * 在注册事务内按去空格后的原始邮箱加咨询锁，只串行化完全相同的注册邮箱。
      *
      * @param email 注册邮箱
      * @return 固定返回 1，仅用于执行锁定
      */
-    @Select("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(lower(#{email}), 0))) AS email_lock")
+    @Select("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(#{email}, 0))) AS email_lock")
     Integer lockEmailForRegistration(@Param("email") String email);
 
     /**

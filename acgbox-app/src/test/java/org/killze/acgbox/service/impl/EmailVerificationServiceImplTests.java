@@ -25,6 +25,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -229,10 +230,10 @@ class EmailVerificationServiceImplTests {
 
         // 第一次为来源窗口计数，第二次为邮箱冷却、小时额度和验证码摘要。
         assertEquals(1, keys.getAllValues().get(0).size());
-        assertTrue(keys.getAllValues().get(0).get(0).contains("register:source:"));
+        assertTrue(keys.getAllValues().get(0).get(0).contains("register:v2:source:"));
         assertEquals(String.valueOf(10 * 60 * 1000L), args.getAllValues().get(0));
         assertEquals(3, keys.getAllValues().get(1).size());
-        assertTrue(keys.getAllValues().get(1).get(0).contains("register:"));
+        assertTrue(keys.getAllValues().get(1).get(0).contains("register:v2:"));
         assertTrue(keys.getAllValues().get(1).get(0).endsWith(":cooldown"));
         assertTrue(keys.getAllValues().get(1).get(2).endsWith(":code"));
         assertTrue(keys.getAllValues().get(1).stream().noneMatch(key -> key.contains("@")));
@@ -265,7 +266,7 @@ class EmailVerificationServiceImplTests {
     }
 
     @Test
-    void shouldVerifyRegisterCodeWithCaseInsensitiveEmailNamespace() {
+    void shouldKeepRegisterCodeKeysCaseSensitive() {
         service.verifyAndConsumeRegisterCode("New@Example.com", "123456");
         service.verifyAndConsumeRegisterCode("new@example.com", "123456");
 
@@ -273,9 +274,9 @@ class EmailVerificationServiceImplTests {
         ArgumentCaptor<String> digests = ArgumentCaptor.forClass(String.class);
         verify(redis, times(2)).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
                 keys.capture(), digests.capture());
-        assertEquals(keys.getAllValues().get(0), keys.getAllValues().get(1));
-        assertEquals(digests.getAllValues().get(0), digests.getAllValues().get(1));
-        assertTrue(keys.getValue().get(0).contains("register:"));
+        assertNotEquals(keys.getAllValues().get(0), keys.getAllValues().get(1));
+        assertNotEquals(digests.getAllValues().get(0), digests.getAllValues().get(1));
+        assertTrue(keys.getValue().get(0).contains("register:v2:"));
         assertFalse(keys.getValue().get(0).contains("@"));
         assertFalse(keys.getValue().get(0).contains("{"));
         verifyNoInteractions(mailSender);

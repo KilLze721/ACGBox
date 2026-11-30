@@ -32,10 +32,10 @@ public class RegisterAccountWriter {
      */
     @Transactional(rollbackFor = Exception.class)
     public UserAccount createAccount(String email, String passwordHash) {
-        // 按小写邮箱加事务级咨询锁，串行化同一邮箱（含大小写变体）的并发注册。
+        // 按去空格后的原始邮箱加事务级咨询锁，只串行化完全相同的注册邮箱。
         userAccountMapper.lockEmailForRegistration(email);
         if (userAccountMapper.exists(new LambdaQueryWrapper<UserAccount>()
-                .apply("lower(email) = lower({0})", email))) {
+                .eq(UserAccount::getEmail, email))) {
             throw new BusinessException("该邮箱已注册，请直接登录");
         }
 

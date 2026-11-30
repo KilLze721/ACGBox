@@ -1,6 +1,7 @@
 package org.killze.acgbox.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -98,6 +100,21 @@ class WebRegisterServiceImplTests {
 
         verify(emailVerificationService).sendRegisterCode("New@Example.com", "203.0.113.9");
         verifyNoInteractions(userAccountMapper, registerAccountWriter, jwtService);
+    }
+
+    @Test
+    void shouldCheckExistingEmailByExactTrimmedValue() {
+        when(userAccountMapper.exists(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<UserAccount> query = invocation.getArgument(0);
+            assertFalse(query.getSqlSegment().contains("lower(email)"));
+            assertEquals("Case-Test@example.com", query.getParamNameValuePairs().get("MPGENVAL1"));
+            return false;
+        });
+        registerDTO.setEmail(" Case-Test@example.com ");
+
+        registerService.register(registerDTO);
+
+        verify(registerAccountWriter).createAccount(eq("Case-Test@example.com"), anyString());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package org.killze.acgbox.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +15,7 @@ import org.mockito.InOrder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,6 +74,20 @@ class RegisterAccountWriterTests {
     @CsvSource({"11,box_0011", "999,box_0999", "10000,box_10000", "123456789,box_123456789"})
     void shouldDeriveUsernameWithAtLeastFourDigitsWithoutTruncation(long id, String username) {
         assertEquals(username, RegisterAccountWriter.formatUsername(id));
+    }
+
+    @Test
+    void shouldLockAndRecheckTheSameExactEmail() {
+        when(userAccountMapper.exists(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<UserAccount> query = invocation.getArgument(0);
+            assertFalse(query.getSqlSegment().contains("lower(email)"));
+            assertEquals("Case-Test@example.com", query.getParamNameValuePairs().get("MPGENVAL1"));
+            return false;
+        });
+
+        writer.createAccount("Case-Test@example.com", "hash");
+
+        verify(userAccountMapper).lockEmailForRegistration("Case-Test@example.com");
     }
 
     @Test

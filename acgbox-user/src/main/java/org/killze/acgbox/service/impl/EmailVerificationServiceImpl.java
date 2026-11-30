@@ -44,8 +44,11 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
 
     /**
      * 公开站注册验证码的 Redis 键前缀，不包含账号 ID，与账号用途的命名空间分离。
+     *
+     * v2 表示注册邮箱从大小写共享改为按原始值区分；升级后旧版小写键不再命中，
+     * 其中的验证码和限流计数自然过期，不会被当作新版本某个精确邮箱的验证码。
      */
-    private static final String REGISTER_KEY_PREFIX = "acgbox:account-email:register:";
+    private static final String REGISTER_KEY_PREFIX = "acgbox:account-email:register:v2:";
 
     /**
      * 单个请求来源在 10 分钟内最多触发 10 次注册发码，避免匿名批量请求。
@@ -143,8 +146,8 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
             throw new BusinessException("请求过于频繁，请稍后再试");
         }
 
-        // 注册验证码按小写邮箱归属，同一邮箱不同大小写共用冷却、额度和验证码。
-        String emailDigest = sha256Hex(email.trim().toLowerCase(Locale.ROOT));
+        // 注册验证码按去空格后的精确邮箱归属，大小写不同互不共用冷却、额度和验证码。
+        String emailDigest = registerEmailDigest(email);
         String prefix = REGISTER_KEY_PREFIX + emailDigest + ":";
         String key = prefix + "code";
         String code = String.format(Locale.ROOT, "%06d", secureRandom.nextInt(1_000_000));
@@ -294,7 +297,14 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
      * 注册验证码只按邮箱归属，使用注册命名空间，避免复用账号 ID 或账号用途的键。
      */
     private String registerCodeKey(String email) {
-        return REGISTER_KEY_PREFIX + sha256Hex(email.trim().toLowerCase(Locale.ROOT)) + ":code";
+        return REGISTER_KEY_PREFIX + registerEmailDigest(email) + ":code";
+    }
+
+    /**
+     * 注册验证码键使用去空格后的原始邮箱，保留大小写差异，与公开站邮箱登录的匹配规则一致。
+     */
+    private String registerEmailDigest(String email) {
+        return sha256Hex(email.trim());
     }
 
     /**

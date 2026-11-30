@@ -99,11 +99,11 @@ public class WebRegisterServiceImpl implements WebRegisterService {
     }
 
     /**
-     * 注册前按小写邮箱快速检查，命中时直接提示使用登录。
+     * 注册前按去除首尾空格后的精确邮箱检查，与现有账号流程的等值匹配一致。
      */
     private boolean isEmailRegistered(String email) {
         return userAccountMapper.exists(new LambdaQueryWrapper<UserAccount>()
-                .apply("lower(email) = lower({0})", email));
+                .eq(UserAccount::getEmail, email));
     }
 
     /**

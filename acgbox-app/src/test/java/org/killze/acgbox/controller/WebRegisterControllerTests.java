@@ -1,6 +1,7 @@
 package org.killze.acgbox.controller;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.jayway.jsonpath.JsonPath;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -15,7 +16,9 @@ import org.killze.acgbox.exception.GlobalExceptionHandler;
 import org.killze.acgbox.mapper.UserAccountMapper;
 import org.killze.acgbox.service.EmailVerificationService;
 import org.killze.acgbox.service.impl.JwtServiceImpl;
+import org.killze.acgbox.service.impl.LoginServiceImpl;
 import org.killze.acgbox.service.impl.RegisterAccountWriter;
+import org.killze.acgbox.service.impl.WebLoginServiceImpl;
 import org.killze.acgbox.service.impl.WebRegisterServiceImpl;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestComponent;
@@ -39,6 +42,12 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,8 +84,7 @@ class WebRegisterControllerTests {
 
     private static final String SECRET = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     private static final String EMAIL = "Reader@Example.com";
-    private static final String REGISTER_BODY =
-            "{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"123456\",\"password\":\"Register-Pass-1\"}";
+    private static final String REGISTER_BODY = registerBody(EMAIL);
 
     @Autowired
     private WebApplicationContext context;
@@ -154,6 +162,79 @@ class WebRegisterControllerTests {
     }
 
     @Test
+    void shouldTreatDifferentCaseEmailsAsSeparateAccountsAndRejectExactDuplicate() throws Exception {
+        Set<String> registered = new HashSet<>();
+        when(userAccountMapper.exists(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<UserAccount> query = invocation.getArgument(0);
+            assertFalse(query.getSqlSegment().contains("lower(email)"));
+            return registered.contains(query.getParamNameValuePairs().get("MPGENVAL1"));
+        });
+        when(registerAccountWriter.createAccount(anyString(), anyString())).thenAnswer(invocation -> {
+            String email = invocation.getArgument(0);
+            registered.add(email);
+            return UserAccount.builder()
+                    .id(11L).username("box_0011").email(email).passwordHash("hash")
+                    .role("USER").enabled(true).tokenVersion(0L).build();
+        });
+
+        mockMvc.perform(post("/web/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registerBody("Case-Test@example.com")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.role").value("USER"));
+        mockMvc.perform(post("/web/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registerBody("case-test@example.com")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.role").value("USER"));
+        mockMvc.perform(post("/web/register").contentType(MediaType.APPLICATION_JSON)
+                        .content(registerBody("Case-Test@example.com")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("该邮箱已注册，请直接登录"));
+
+        verify(registerAccountWriter).createAccount(eq("Case-Test@example.com"), anyString());
+        verify(registerAccountWriter).createAccount(eq("case-test@example.com"), anyString());
+    }
+
+    @Test
+    void shouldLoginWithEachCaseVariantAfterSeparateRegistration() throws Exception {
+        Map<String, UserAccount> accounts = new HashMap<>();
+        when(userAccountMapper.exists(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<UserAccount> query = invocation.getArgument(0);
+            return accounts.containsKey(query.getParamNameValuePairs().get("MPGENVAL1"));
+        });
+        when(registerAccountWriter.createAccount(anyString(), anyString())).thenAnswer(invocation -> {
+            String email = invocation.getArgument(0);
+            UserAccount account = UserAccount.builder()
+                    .id(11L + accounts.size()).username("box_0011").email(email)
+                    .passwordHash(invocation.getArgument(1)).role("USER").enabled(true).tokenVersion(0L)
+                    .build();
+            accounts.put(email, account);
+            return account;
+        });
+        when(userAccountMapper.selectOne(any())).thenAnswer(invocation -> {
+            LambdaQueryWrapper<UserAccount> query = invocation.getArgument(0);
+            if (query.getSqlSegment().contains("email =")) {
+                return accounts.get(query.getParamNameValuePairs().get("MPGENVAL1"));
+            }
+            return null;
+        });
+
+        for (String email : List.of("Case-Test@example.com", "case-test@example.com")) {
+            mockMvc.perform(post("/web/register").contentType(MediaType.APPLICATION_JSON)
+                            .content(registerBody(email)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.role").value("USER"));
+        }
+        assertEquals(2, accounts.size());
+
+        for (String email : List.of("Case-Test@example.com", "case-test@example.com")) {
+            mockMvc.perform(post("/web/login/email-password").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"" + email + "\",\"password\":\"Register-Pass-1\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.role").value("USER"));
+        }
+    }
+
+    @Test
     void shouldIgnoreClientSuppliedIdUsernameAndRole() throws Exception {
         String body = "{\"email\":\"" + EMAIL + "\",\"verificationCode\":\"123456\","
                 + "\"password\":\"Register-Pass-1\",\"id\":999,\"username\":\"hacker\",\"role\":\"ADMIN\"}";
@@ -198,8 +279,14 @@ class WebRegisterControllerTests {
     @EnableWebMvc
     @EnableWebSecurity
     @Import({SecurityConfig.class, JwtConfig.class, WebRegisterController.class, WebRegisterServiceImpl.class,
-            JwtServiceImpl.class, GlobalExceptionHandler.class, TestController.class})
+            WebLoginController.class, WebLoginServiceImpl.class,
+            JwtServiceImpl.class, LoginController.class, LoginServiceImpl.class,
+            GlobalExceptionHandler.class, TestController.class})
     static class TestConfig {
+    }
+
+    private static String registerBody(String email) {
+        return "{\"email\":\"" + email + "\",\"verificationCode\":\"123456\",\"password\":\"Register-Pass-1\"}";
     }
 
     /**
