@@ -109,16 +109,16 @@ public class WebLoginServiceImpl implements WebLoginService {
     public LoginVO loginByEmailCode(WebLoginEmailCodeDTO loginDTO) {
         if (!StringUtils.hasText(loginDTO.getVerificationCode())) {
             emailVerificationService.rejectWebCode(EMAIL_CODE_PURPOSE, loginDTO.getEmail());
-            throw new BusinessException("登录验证码不能为空");
+            throw WebAuthException.emailCodeMismatch("登录验证码不能为空");
         }
         if (!loginDTO.getVerificationCode().matches("[0-9]{6}")) {
             emailVerificationService.rejectWebCode(EMAIL_CODE_PURPOSE, loginDTO.getEmail());
-            throw new BusinessException("验证码必须为 6 位数字");
+            throw WebAuthException.emailCodeMismatch("验证码必须为 6 位数字");
         }
         UserAccount userAccount = findEmailCodeAccount(loginDTO.getEmail());
         if (userAccount == null) {
             emailVerificationService.rejectWebCode(EMAIL_CODE_PURPOSE, loginDTO.getEmail());
-            throw new BusinessException("验证码错误或已过期，请重新获取");
+            throw WebAuthException.emailCodeMismatch("验证码错误或已过期，请重新获取");
         }
         emailVerificationService.verifyAndConsume(userAccount.getId(), userAccount.getTokenVersion(),
                 EMAIL_CODE_PURPOSE, userAccount.getEmail(), loginDTO.getVerificationCode());

@@ -18,6 +18,11 @@ public final class WebAuthException extends BusinessException {
         return new WebAuthException(500, "邮箱或密码错误", null);
     }
 
+    /** 验码失败仍返回表单错误，同时允许登录流程记录重试状态。 */
+    public static WebAuthException emailCodeMismatch(String message) {
+        return new WebAuthException(500, message, null);
+    }
+
     public static WebAuthException challengeRequired(String message) {
         return new WebAuthException(4601, message, null);
     }

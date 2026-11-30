@@ -57,6 +57,7 @@ public class WebLoginController {
     @PostMapping("/email-code")
     public Result<LoginVO> loginByEmailCode(@Valid @RequestBody WebLoginEmailCodeDTO loginDTO) {
         log.info("公开站邮箱验证码登录");
-        return Result.success(webLoginService.loginByEmailCode(loginDTO));
+        return Result.success(webCaptchaService.emailCodeAttempt(loginDTO.getEmail(), loginDTO.getCaptchaTicket(),
+                () -> webLoginService.loginByEmailCode(loginDTO)));
     }
 }

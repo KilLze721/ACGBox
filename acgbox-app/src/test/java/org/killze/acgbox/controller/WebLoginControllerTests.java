@@ -272,8 +272,10 @@ class WebLoginControllerTests {
         captchaRedis = new StringRedisTemplate(captchaRedisFactory);
         // 隔离 Redis 可能被复用，只清理本测试会用到的两个虚构邮箱状态。
         for (String email : List.of(EMAIL, "reader@Example.com")) {
-            String state = captchaKey("password", email);
-            captchaRedis.delete(List.of(state, state + ":lease"));
+            for (String scope : List.of("password", "email-code", "register-code")) {
+                String state = captchaKey(scope, email);
+                captchaRedis.delete(List.of(state, state + ":lease"));
+            }
         }
         ReflectionTestUtils.setField(captchaService, "redis", captchaRedis);
         ReflectionTestUtils.setField(submissionLimit, "redis", captchaRedis);
@@ -337,25 +339,63 @@ class WebLoginControllerTests {
         submit(path, PASSWORD_BODY, 200);
         String wrong = PASSWORD_BODY.replace(PASSWORD, "wrong");
         mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(wrong))
-                .andExpect(jsonPath("$.code").value(4601)).andExpect(jsonPath("$.message").value("邮箱或密码错误"));
+                .andExpect(jsonPath("$.code").value(500)).andExpect(jsonPath("$.message").value("邮箱或密码错误"));
         clearInvocations(mapper);
         submit(path, PASSWORD_BODY, 4601);
         submit(path, withTicket(PASSWORD_BODY, ticket("loginCode")), 4602);
         verifyNoInteractions(mapper);
         String first = ticket("passwordRetry");
-        submit(path, withTicket(wrong, first), 4601);
+        submit(path, withTicket(wrong, first), 500);
         submit(path, withTicket(PASSWORD_BODY, first), 4602);
         submit(path, withTicket(PASSWORD_BODY, ticket("passwordRetry")), 200);
         submit(path, PASSWORD_BODY, 200);
         String unknown = PASSWORD_BODY.replace(EMAIL, "reader@Example.com");
+        submit(path, unknown, 500);
         submit(path, unknown, 4601);
         submit(path, PASSWORD_BODY, 200);
-        submit(path, wrong, 4601);
+        submit(path, wrong, 500);
         String state = captchaKey("password", EMAIL);
         assertTrue(captchaRedis.getExpire(state) >= 598);
         submit(path, withTicket(PASSWORD_BODY, "expired"), 4602);
         expireSoon(state);
         submit(path, PASSWORD_BODY, 200);
+    }
+
+    /** 验码失败先返回字段错误；下次点击才验票，发码票据无法代替提交票据。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_CAPTCHA_REDIS_PORT", matches = "[0-9]+")
+    void shouldRequireSeparateSliderOnNextOtpSubmitAfterWrongCode(boolean registration) throws Exception {
+        enableCaptchaWithIsolatedRedis();
+        String submitPath = registration ? "/web/register" : "/web/login/email-code";
+        String sendPath = registration ? "/web/register/email-code/send" : "/web/login/email-code/send";
+        String sendScene = registration ? "registerCode" : "loginCode";
+        String retryScene = registration ? "registerCodeRetry" : "loginCodeRetry";
+        when(registerAccountWriter.createAccount(anyString(), anyString())).thenReturn(account);
+        submit(sendPath, SEND_BODY, 4601);
+        submit(sendPath, withTicket(SEND_BODY, ticket(sendScene)), 200);
+        String code = readLastMailCode();
+        String correct = registration ? withRegistrationPassword(otpBody(code)) : otpBody(code);
+        String wrongCode = code.equals("000000") ? "000001" : "000000";
+        String wrong = registration ? withRegistrationPassword(otpBody(wrongCode)) : otpBody(wrongCode);
+        mockMvc.perform(post(submitPath).contentType(MediaType.APPLICATION_JSON).content(wrong))
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("验证码错误或已过期，请重新获取"));
+        clearInvocations(mapper, registerAccountWriter);
+        submit(submitPath, correct, 4601);
+        submit(submitPath, withTicket(correct, ticket(sendScene)), 4602);
+        verifyNoInteractions(mapper, registerAccountWriter);
+        String usedTicket = ticket(retryScene);
+        submit(submitPath, withTicket(wrong, usedTicket), 500);
+        submit(submitPath, correct, 4601);
+        submit(submitPath, withTicket(correct, usedTicket), 4602);
+        submit(submitPath, withTicket(correct, ticket(retryScene)), 200);
+        // 成功解除当前用途的挑战，再次提交旧验证码只报验证码错误，不直接要求滑块。
+        submit(submitPath, correct, 500);
+    }
+
+    private String withRegistrationPassword(String body) {
+        return body.substring(0, body.length() - 1) + ",\"password\":\"" + PASSWORD + "\"}";
     }
 
     @Test

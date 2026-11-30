@@ -60,7 +60,7 @@ public class WebCaptchaService {
     }
 
     /** 场景由端点固定选择，不能由客户端指定。 */
-    public enum Action { REGISTER_CODE, LOGIN_CODE, PASSWORD_RETRY }
+    public enum Action { REGISTER_CODE, LOGIN_CODE, PASSWORD_RETRY, LOGIN_CODE_RETRY, REGISTER_CODE_RETRY }
 
     /** 配置入口只公布开关，不发放挑战。 */
     public WebCaptchaConfigVO config() {
@@ -74,6 +74,8 @@ public class WebCaptchaService {
             case "registerCode" -> Action.REGISTER_CODE;
             case "loginCode" -> Action.LOGIN_CODE;
             case "passwordRetry" -> Action.PASSWORD_RETRY;
+            case "loginCodeRetry" -> Action.LOGIN_CODE_RETRY;
+            case "registerCodeRetry" -> Action.REGISTER_CODE_RETRY;
             default -> throw WebAuthException.invalidCaptcha();
         };
         String id = newToken();
@@ -118,21 +120,36 @@ public class WebCaptchaService {
         }
     }
 
-    /** 同一邮箱的密码尝试串行执行，防止并发请求同时通过首次免验检查。 */
+    /** 密码校验失败后，仅后续提交要求滑块。 */
     public <T> T passwordAttempt(String email, String ticket, Supplier<T> authenticate) {
+        return protectedAttempt(email, ticket, "password:", Action.PASSWORD_RETRY, authenticate);
+    }
+
+    /** 邮箱验证码登录的重试状态与发码、密码登录分开。 */
+    public <T> T emailCodeAttempt(String email, String ticket, Supplier<T> authenticate) {
+        return protectedAttempt(email, ticket, "email-code:", Action.LOGIN_CODE_RETRY, authenticate);
+    }
+
+    /** 注册验码失败后的滑块票据不与注册发码或验证码登录互用。 */
+    public <T> T registerAttempt(String email, String ticket, Supplier<T> register) {
+        return protectedAttempt(email, ticket, "register-code:", Action.REGISTER_CODE_RETRY, register);
+    }
+
+    /** 同一用途按邮箱串行处理，失败先反馈表单错误，再保护下一次提交。 */
+    private <T> T protectedAttempt(String email, String ticket, String scope, Action action, Supplier<T> authenticate) {
         if (!properties.isEnabled()) return authenticate.get();
-        String prefix = PREFIX + "password:" + digest(email.trim());
+        String prefix = PREFIX + scope + digest(email.trim());
         String owner = UUID.randomUUID().toString();
         if (!reserve(prefix + ":lease", owner, PASSWORD_LEASE)) throw WebAuthException.captchaUnavailable();
         try {
-            if (exists(prefix)) verify(Action.PASSWORD_RETRY, ticket);
+            if (exists(prefix)) verify(action, ticket);
             T result;
             try {
                 result = authenticate.get();
             } catch (WebAuthException exception) {
                 if (exception.getCode() != 500) throw exception;
                 redis.opsForValue().set(prefix, "1", CHALLENGE_TTL);
-                throw WebAuthException.challengeRequired(exception.getMessage());
+                throw exception;
             }
             redis.delete(prefix);
             return result;

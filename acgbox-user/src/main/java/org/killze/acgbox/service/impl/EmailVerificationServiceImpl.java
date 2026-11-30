@@ -229,8 +229,11 @@ public class EmailVerificationServiceImpl implements EmailVerificationService {
         boolean valid = code != null && code.matches("[0-9]{6}");
         String digest = valid ? createDigest(key, code) : "";
         long result = executeWebOtp(purpose, email, valid ? key : null, digest);
-        if (result == 0) throw new BusinessException(valid ? "验证码错误或已过期，请重新获取"
-                : StringUtils.hasText(code) ? "验证码必须为 6 位数字" : "验证码不能为空");
+        if (result == 0) {
+            String message = valid ? "验证码错误或已过期，请重新获取"
+                    : StringUtils.hasText(code) ? "验证码必须为 6 位数字" : "验证码不能为空";
+            throw WebAuthException.emailCodeMismatch(message);
+        }
     }
 
     /** 与现有验证码键在同一 Redis 实例执行，成功消费时原子清除累计失败。 */

@@ -47,6 +47,7 @@ public class WebRegisterController {
     @PostMapping
     public Result<LoginVO> register(@Valid @RequestBody WebRegisterDTO registerDTO) {
         log.info("公开站邮箱注册");
-        return Result.success(webRegisterService.register(registerDTO));
+        return Result.success(webCaptchaService.registerAttempt(registerDTO.getEmail(), registerDTO.getCaptchaTicket(),
+                () -> webRegisterService.register(registerDTO)));
     }
 }

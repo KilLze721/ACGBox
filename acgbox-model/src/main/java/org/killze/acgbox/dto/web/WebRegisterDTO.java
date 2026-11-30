@@ -36,6 +36,10 @@ public class WebRegisterDTO {
     @ToString.Exclude
     private String password;
 
+    /** 注册验码失败后的单次滑块票据，首次提交不需要提供。 */
+    @ToString.Exclude
+    private String captchaTicket;
+
     /** 校验邮箱格式前去除首尾空格，不转换大小写。 */
     public void setEmail(String email) {
         this.email = email == null ? null : email.trim();
