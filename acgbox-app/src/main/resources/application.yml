@@ -110,19 +110,8 @@ account-email:
 # 公开站人机验证与邮箱验证码提交保护；不影响管理端。
 web-auth:
   captcha:
+    # 自建滑块只依赖本地天爱核心库和 Redis，不需要云凭据。
     enabled: ${ACGBOX_WEB_CAPTCHA_ENABLED:false}
-    secret-id: ${ACGBOX_WEB_CAPTCHA_SECRET_ID:}
-    secret-key: ${ACGBOX_WEB_CAPTCHA_SECRET_KEY:}
-    # 三个动作使用不同的腾讯云验证码应用；各应用密钥只在后端配置。
-    register-code:
-      app-id: ${ACGBOX_WEB_CAPTCHA_REGISTER_APP_ID:}
-      app-secret: ${ACGBOX_WEB_CAPTCHA_REGISTER_APP_SECRET:}
-    login-code:
-      app-id: ${ACGBOX_WEB_CAPTCHA_LOGIN_APP_ID:}
-      app-secret: ${ACGBOX_WEB_CAPTCHA_LOGIN_APP_SECRET:}
-    password-retry:
-      app-id: ${ACGBOX_WEB_CAPTCHA_PASSWORD_APP_ID:}
-      app-secret: ${ACGBOX_WEB_CAPTCHA_PASSWORD_APP_SECRET:}
   otp:
     # 注册和验证码登录共用来源额度；精确邮箱失败按用途独立计数。
     source-limit: ${ACGBOX_WEB_OTP_SOURCE_LIMIT:20}

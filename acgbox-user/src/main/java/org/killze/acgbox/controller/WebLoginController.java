@@ -1,6 +1,5 @@
 package org.killze.acgbox.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.killze.acgbox.dto.web.WebLoginEmailCodeDTO;
@@ -36,20 +35,18 @@ public class WebLoginController {
      * 邮箱密码登录。
      */
     @PostMapping("/email-password")
-    public Result<LoginVO> loginByEmailPassword(@Valid @RequestBody WebLoginEmailPasswordDTO loginDTO,
-                                               HttpServletRequest request) {
+    public Result<LoginVO> loginByEmailPassword(@Valid @RequestBody WebLoginEmailPasswordDTO loginDTO) {
         log.info("公开站邮箱密码登录");
         return Result.success(webCaptchaService.passwordAttempt(loginDTO.getEmail(), loginDTO.getCaptchaTicket(),
-                loginDTO.getCaptchaRandstr(), request.getRemoteAddr(), () -> webLoginService.loginByEmailPassword(loginDTO)));
+                () -> webLoginService.loginByEmailPassword(loginDTO)));
     }
 
     /**
      * 发送公开站邮箱登录验证码，不在日志中记录邮箱或验证码。
      */
     @PostMapping("/email-code/send")
-    public Result<Void> sendLoginEmailCode(@Valid @RequestBody WebLoginEmailCodeDTO loginDTO, HttpServletRequest request) {
-        webCaptchaService.verify(WebCaptchaService.Action.LOGIN_CODE,
-                loginDTO.getCaptchaTicket(), loginDTO.getCaptchaRandstr(), request.getRemoteAddr());
+    public Result<Void> sendLoginEmailCode(@Valid @RequestBody WebLoginEmailCodeDTO loginDTO) {
+        webCaptchaService.verify(WebCaptchaService.Action.LOGIN_CODE, loginDTO.getCaptchaTicket());
         webLoginService.sendLoginEmailCode(loginDTO);
         return Result.success();
     }

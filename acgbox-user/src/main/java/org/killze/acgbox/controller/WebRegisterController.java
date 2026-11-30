@@ -36,8 +36,7 @@ public class WebRegisterController {
     public Result<Void> sendRegisterEmailCode(@Valid @RequestBody WebRegisterEmailCodeDTO registerDTO,
                                               HttpServletRequest request) {
         String source = request.getRemoteAddr();
-        webCaptchaService.verify(WebCaptchaService.Action.REGISTER_CODE,
-                registerDTO.getCaptchaTicket(), registerDTO.getCaptchaRandstr(), source);
+        webCaptchaService.verify(WebCaptchaService.Action.REGISTER_CODE, registerDTO.getCaptchaTicket());
         webRegisterService.sendEmailCode(registerDTO, source);
         return Result.success();
     }

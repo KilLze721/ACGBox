@@ -16,11 +16,11 @@
     <name>acgbox-user</name>
 
     <dependencies>
-        <!-- 复用腾讯云通用 SDK 的云 API 签名和 HTTPS 请求能力。 -->
+        <!-- 只引入天爱核心库，由项目自身接入 Spring Boot 与 Redis。 -->
         <dependency>
-            <groupId>com.tencentcloudapi</groupId>
-            <artifactId>tencentcloud-sdk-java-common</artifactId>
-            <version>3.1.1138</version>
+            <groupId>cloud.tianai.captcha</groupId>
+            <artifactId>tianai-captcha</artifactId>
+            <version>1.5.6</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

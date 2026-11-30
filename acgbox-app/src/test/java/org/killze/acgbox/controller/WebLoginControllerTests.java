@@ -7,6 +7,7 @@ import com.jayway.jsonpath.JsonPath;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,7 +24,7 @@ import org.killze.acgbox.service.impl.LoginServiceImpl;
 import org.killze.acgbox.service.impl.WebLoginServiceImpl;
 import org.killze.acgbox.service.impl.WebRegisterServiceImpl;
 import org.killze.acgbox.service.impl.RegisterAccountWriter;
-import org.killze.acgbox.service.impl.TencentCaptchaClient;
+import org.killze.acgbox.service.impl.TianaiSliderCaptcha;
 import org.killze.acgbox.service.impl.WebCaptchaService;
 import org.killze.acgbox.service.impl.WebOtpSubmissionLimit;
 import org.killze.acgbox.web.controller.PublicCatalogController;
@@ -35,7 +36,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -64,6 +65,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.time.Duration;
@@ -88,19 +91,18 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.clearInvocations;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 公开站邮箱密码与邮箱验证码登录、公开站与管理端 JWT 隔离测试。
  *
- * 使用真实 Spring Security 过滤器链；Redis、邮件和数据库使用模拟对象，不连接真实服务。
+ * 使用真实 Spring Security 过滤器链；滑块专项可使用隔离 Redis，邮件和数据库始终模拟。
  */
 @SpringJUnitWebConfig(WebLoginControllerTests.TestConfig.class)
 @TestPropertySource(properties = {
@@ -113,6 +115,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "account-email.from=noreply@example.com"
 })
 class WebLoginControllerTests {
+    private static final JsonMapper CAPTCHA_JSON = JsonMapper.builder().build();
 
     private static final String SECRET = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
     private static final String EMAIL = "Reader@Example.com";
@@ -143,8 +146,14 @@ class WebLoginControllerTests {
     @Autowired
     private WebCaptchaProperties captchaProperties;
 
-    @MockitoBean
-    private TencentCaptchaClient captchaClient;
+    @Autowired
+    private WebCaptchaService captchaService;
+
+    @Autowired
+    private WebOtpSubmissionLimit submissionLimit;
+
+    private LettuceConnectionFactory captchaRedisFactory;
+    private StringRedisTemplate captchaRedis;
 
     @MockitoBean
     private RegisterAccountWriter registerAccountWriter;
@@ -160,7 +169,6 @@ class WebLoginControllerTests {
     private Map<String, String> digests;
     private Map<String, Integer> codeAttempts;
     private Map<String, Window> windows;
-    private Map<String, Long> expirations;
     private long seconds;
 
     /** 模拟时钟使窗口恢复无需实际等待。 */
@@ -186,7 +194,6 @@ class WebLoginControllerTests {
         digests = new HashMap<>();
         codeAttempts = new HashMap<>();
         windows = new HashMap<>();
-        expirations = new HashMap<>();
         seconds = 0;
         // 模拟摘要的存取及单次消费，不实际运行 Lua 或访问 Redis。
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
@@ -196,10 +203,6 @@ class WebLoginControllerTests {
                     if (keys.size() == 3) {
                         digests.put(keys.get(2), digest);
                         codeAttempts.remove(keys.get(2));
-                        return 1L;
-                    }
-                    if (keys.getFirst().endsWith(":lease")) {
-                        expirations.remove(keys.getFirst());
                         return 1L;
                     }
                     if (!Objects.equals(digests.get(keys.getFirst()), digest)) {
@@ -254,84 +257,82 @@ class WebLoginControllerTests {
     @AfterEach
     void disableCaptcha() {
         captchaProperties.setEnabled(false);
-    }
-
-    /** 只使用虚构场景和可控的云端响应，不发起网络调用。 */
-    @SuppressWarnings("unchecked")
-    private void enableCaptcha() {
-        captchaProperties.setEnabled(true);
-        captchaProperties.setSecretId("test-id");
-        captchaProperties.setSecretKey("test-key");
-        List<WebCaptchaProperties.Scene> scenes = List.of(captchaProperties.getRegisterCode(),
-                captchaProperties.getLoginCode(), captchaProperties.getPasswordRetry());
-        for (int index = 0; index < scenes.size(); index++) {
-            scenes.get(index).setAppId(index + 1L);
-            scenes.get(index).setAppSecret("test-app-secret");
+        if (captchaRedisFactory != null) {
+            ReflectionTestUtils.setField(captchaService, "redis", redis);
+            ReflectionTestUtils.setField(submissionLimit, "redis", redis);
+            captchaRedisFactory.destroy();
         }
-        when(captchaClient.verify(any(), any(), anyString(), anyString(), anyString())).thenAnswer(invocation -> {
-            WebCaptchaProperties.Scene scene = invocation.getArgument(1);
-            String ticket = invocation.getArgument(2);
-            if (ticket.equals("offline")) throw org.killze.acgbox.exception.WebAuthException.captchaUnavailable();
-            return ticket.startsWith(scene.getAppId() + "-valid");
-        });
-        ValueOperations<String, String> values = mock(ValueOperations.class);
-        when(redis.opsForValue()).thenReturn(values);
-        when(redis.hasKey(anyString())).thenAnswer(invocation -> expirations.getOrDefault(invocation.getArgument(0), 0L) > seconds);
-        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenAnswer(invocation -> {
-            String key = invocation.getArgument(0);
-            if (expirations.getOrDefault(key, 0L) > seconds) return false;
-            expirations.put(key, seconds + invocation.<Duration>getArgument(2).toSeconds());
-            return true;
-        });
-        doAnswer(invocation -> expirations.put(invocation.getArgument(0), seconds + invocation.<Duration>getArgument(2).toSeconds()))
-                .when(values).set(anyString(), anyString(), any(Duration.class));
-        when(redis.delete(anyString())).thenAnswer(invocation -> expirations.remove(invocation.getArgument(0)) != null);
     }
 
-    /** 为同一路径构造浏览器提交的票据字段。 */
-    private String withTicket(String body, String ticket) {
-        return body.substring(0, body.length() - 1) + ",\"captchaTicket\":\"" + ticket + "\",\"captchaRandstr\":\"@abc\"}";
+    /** 只连接本次手动启动并明确指定端口的隔离 Redis；账号和发信继续模拟。 */
+    private void enableCaptchaWithIsolatedRedis() throws Exception {
+        int port = Integer.parseInt(System.getenv("ACGBOX_TEST_CAPTCHA_REDIS_PORT"));
+        captchaRedisFactory = new LettuceConnectionFactory("127.0.0.1", port);
+        captchaRedisFactory.afterPropertiesSet();
+        captchaRedis = new StringRedisTemplate(captchaRedisFactory);
+        // 隔离 Redis 可能被复用，只清理本测试会用到的两个虚构邮箱状态。
+        for (String email : List.of(EMAIL, "reader@Example.com")) {
+            String state = captchaKey("password", email);
+            captchaRedis.delete(List.of(state, state + ":lease"));
+        }
+        ReflectionTestUtils.setField(captchaService, "redis", captchaRedis);
+        ReflectionTestUtils.setField(submissionLimit, "redis", captchaRedis);
+        captchaProperties.setEnabled(true);
+        String address = "198.18." + java.util.concurrent.ThreadLocalRandom.current().nextInt(256)
+                + "." + java.util.concurrent.ThreadLocalRandom.current().nextInt(256);
+        mockMvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity())
+                .defaultRequest(get("/").with(request -> {
+                    request.setRemoteAddr(address);
+                    return request;
+                })).build();
     }
 
     @Test
-    void shouldProtectBothSendEndpointsAndAcceptDirectOtpSubmissions() throws Exception {
+    void shouldExposeOnlyCaptchaEnabledFlagAndExactAnonymousPaths() throws Exception {
         mockMvc.perform(get("/web/auth/captcha-config")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.enabled").value(false)).andExpect(jsonPath("$.data.sceneIds").doesNotExist());
+        mockMvc.perform(get("/web/auth/captcha/challenge").param("scene", "loginCode"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(4603));
+        mockMvc.perform(post("/web/auth/captcha/verify").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(4603));
         mockMvc.perform(post("/web/auth/captcha-config")).andExpect(status().isUnauthorized());
-        enableCaptcha();
+        mockMvc.perform(post("/web/auth/captcha/challenge")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/web/auth/captcha/verify")).andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/web/auth/captcha/verify/extra")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_CAPTCHA_REDIS_PORT", matches = "[0-9]+")
+    void shouldProtectBothSendEndpointsAndAcceptDirectOtpSubmissions() throws Exception {
+        enableCaptchaWithIsolatedRedis();
         mockMvc.perform(get("/web/auth/captcha-config")).andExpect(jsonPath("$.data.enabled").value(true))
-                .andExpect(jsonPath("$.data.sceneIds.registerCode").value("1"))
-                .andExpect(jsonPath("$.data.sceneIds.loginCode").value("2"))
-                .andExpect(jsonPath("$.data.sceneIds.passwordRetry").value("3"))
-                .andExpect(jsonPath("$.data.secretKey").doesNotExist());
+                .andExpect(jsonPath("$.data.sceneIds").doesNotExist());
         String registerSend = "/web/register/email-code/send";
         String loginSend = "/web/login/email-code/send";
+        // 只取图后取消，不触发邮件、密码查询或票据签发。
+        challenge("registerCode");
         submit(registerSend, SEND_BODY, 4601);
-        submit(loginSend, withTicket(SEND_BODY, "1-valid-register"), 4602);
-        submit(registerSend, withTicket(SEND_BODY, "expired"), 4602);
-        submit(loginSend, withTicket(SEND_BODY, "trerror-fallback"), 4602);
-        submit(loginSend, withTicket(SEND_BODY, "offline"), 4603);
+        String registerTicket = ticket("registerCode");
+        submit(loginSend, withTicket(SEND_BODY, registerTicket), 4602);
+        submit(loginSend, withTicket(SEND_BODY, "invalid"), 4602);
         verifyNoInteractions(mailSender, mapper);
-
-        submit(registerSend, withTicket(SEND_BODY, "1-valid-register"), 200);
+        submit(registerSend, withTicket(SEND_BODY, registerTicket), 200);
         String registerCode = readLastMailCode();
         when(registerAccountWriter.createAccount(anyString(), anyString())).thenReturn(account);
         submit("/web/register", "{\"email\":\"" + EMAIL + "\",\"password\":\"" + PASSWORD
                 + "\",\"verificationCode\":\"" + registerCode + "\"}", 200);
-        submit(registerSend, withTicket(SEND_BODY, "1-valid-register"), 4602);
+        submit(registerSend, withTicket(SEND_BODY, registerTicket), 4602);
 
-        submit(loginSend, withTicket(SEND_BODY, "2-valid-login"), 200);
+        submit(loginSend, withTicket(SEND_BODY, ticket("loginCode")), 200);
         String loginCode = readLastMailCode();
         submit("/web/login/email-code", otpBody(loginCode), 200);
         submit("/web/login/email-code", otpBody(loginCode), 500);
-        captchaProperties.getLoginCode().setAppSecret("");
-        submit(loginSend, withTicket(SEND_BODY, "2-valid-another"), 4603);
-        mockMvc.perform(get("/web/auth/captcha-config")).andExpect(jsonPath("$.code").value(4603));
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_CAPTCHA_REDIS_PORT", matches = "[0-9]+")
     void shouldRequireFreshPasswordTicketAfterFirstFailureAndClearItAfterSuccessOrExpiry() throws Exception {
-        enableCaptcha();
+        enableCaptchaWithIsolatedRedis();
         String path = "/web/login/email-password";
         submit(path, PASSWORD_BODY, 200);
         String wrong = PASSWORD_BODY.replace(PASSWORD, "wrong");
@@ -339,21 +340,158 @@ class WebLoginControllerTests {
                 .andExpect(jsonPath("$.code").value(4601)).andExpect(jsonPath("$.message").value("邮箱或密码错误"));
         clearInvocations(mapper);
         submit(path, PASSWORD_BODY, 4601);
-        submit(path, withTicket(PASSWORD_BODY, "2-valid-wrong-scene"), 4602);
-        submit(path, withTicket(PASSWORD_BODY, "offline"), 4603);
+        submit(path, withTicket(PASSWORD_BODY, ticket("loginCode")), 4602);
         verifyNoInteractions(mapper);
-        submit(path, withTicket(wrong, "3-valid-once"), 4601);
-        submit(path, withTicket(PASSWORD_BODY, "3-valid-once"), 4602);
-        submit(path, withTicket(PASSWORD_BODY, "3-valid-new"), 200);
+        String first = ticket("passwordRetry");
+        submit(path, withTicket(wrong, first), 4601);
+        submit(path, withTicket(PASSWORD_BODY, first), 4602);
+        submit(path, withTicket(PASSWORD_BODY, ticket("passwordRetry")), 200);
         submit(path, PASSWORD_BODY, 200);
         String unknown = PASSWORD_BODY.replace(EMAIL, "reader@Example.com");
         submit(path, unknown, 4601);
         submit(path, PASSWORD_BODY, 200);
         submit(path, wrong, 4601);
-        seconds = 599;
+        String state = captchaKey("password", EMAIL);
+        assertTrue(captchaRedis.getExpire(state) >= 598);
         submit(path, withTicket(PASSWORD_BODY, "expired"), 4602);
-        seconds = 600;
+        expireSoon(state);
         submit(path, PASSWORD_BODY, 200);
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_CAPTCHA_REDIS_PORT", matches = "[0-9]+")
+    void shouldRejectExpiredInvalidAndConcurrentExchangesAndTicketConsumes() throws Exception {
+        enableCaptchaWithIsolatedRedis();
+        String invalid = challenge("registerCode").path("id").asText();
+        submit("/web/auth/captcha/verify", "{\"id\":\"" + invalid + "\",\"data\":{}}", 4602);
+        assertFalse(captchaRedis.hasKey(captchaKey("image", invalid)));
+
+        var stale = challenge("registerCode");
+        String expiredBody = trackBody(stale);
+        expireSoon(captchaKey("image", stale.path("id").asText()));
+        submit("/web/auth/captcha/verify", expiredBody, 4602);
+        String expiredTicket = ticket("loginCode");
+        assertTrue(captchaRedis.getExpire(captchaKey("local-ticket", expiredTicket)) >= 118);
+        expireSoon(captchaKey("local-ticket", expiredTicket));
+        submit("/web/login/email-code/send", withTicket(SEND_BODY, expiredTicket), 4602);
+
+        var body = trackBody(challenge("registerCode"));
+        var replies = race("/web/auth/captcha/verify", body);
+        assertEquals(List.of(200, 4602), replies.stream().map(r -> r.path("code").asInt()).sorted().toList());
+        String winningTicket = replies.stream().filter(r -> r.path("code").asInt() == 200).findFirst().orElseThrow()
+                .path("data").path("captchaTicket").asText();
+        var sends = race("/web/register/email-code/send", withTicket(SEND_BODY, winningTicket));
+        assertEquals(List.of(200, 4602), sends.stream().map(r -> r.path("code").asInt()).sorted().toList());
+        verify(mailSender).send(any(SimpleMailMessage.class));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_CAPTCHA_REDIS_PORT", matches = "[0-9]+")
+    void shouldShareRateLimitAcrossCaptchaEndpointsAndFailClosedWhenRedisUnavailable() throws Exception {
+        enableCaptchaWithIsolatedRedis();
+        for (int attempt = 0; attempt < 10; attempt++) {
+            mockMvc.perform(get("/web/auth/captcha/challenge").param("scene", "invalid"))
+                    .andExpect(jsonPath("$.code").value(4602));
+            submit("/web/auth/captcha/verify", "{}", 4602);
+        }
+        mockMvc.perform(get("/web/auth/captcha/challenge").param("scene", "registerCode").header("X-Forwarded-For", "192.0.2.9"))
+                .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.data.retryAfterSeconds").isNumber());
+        mockMvc.perform(post("/web/auth/captcha/verify").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isTooManyRequests());
+        // 用连接失败替身触发不可用分支，不中断其他隔离用例。
+        ReflectionTestUtils.setField(captchaService, "redis", redis);
+        ReflectionTestUtils.setField(submissionLimit, "redis", redis);
+        doThrow(new DataAccessResourceFailureException("isolated redis unavailable"))
+                .when(redis).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString(), anyString());
+        doThrow(new DataAccessResourceFailureException("isolated redis unavailable"))
+                .when(redis).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString());
+        mockMvc.perform(get("/web/auth/captcha/challenge").param("scene", "loginCode"))
+                .andExpect(jsonPath("$.code").value(4603));
+        submit("/web/login/email-code/send", withTicket(SEND_BODY, "A".repeat(43)), 4603);
+        verifyNoInteractions(mailSender);
+    }
+
+    /** 通过匿名入口获取真实图片，并检查不会把答案交给前端。 */
+    private JsonNode challenge(String scene) throws Exception {
+        var response = mockMvc.perform(get("/web/auth/captcha/challenge").param("scene", scene))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200)).andExpect(jsonPath("$.data.type").value("SLIDER"))
+                .andExpect(jsonPath("$.data.percentage").doesNotExist()).andExpect(jsonPath("$.data.randomX").doesNotExist())
+                .andReturn().getResponse();
+        JsonNode data = CAPTCHA_JSON.readTree(response.getContentAsByteArray()).path("data");
+        assertCaptchaImage(data, "backgroundImage");
+        assertCaptchaImage(data, "templateImage");
+        assertTrue(data.path("backgroundImageWidth").asInt() > data.path("templateImageWidth").asInt());
+        return data;
+    }
+
+    /** 确认真实图片可解码，尺寸与前端收到的元数据一致。 */
+    private void assertCaptchaImage(JsonNode data, String field) throws Exception {
+        String image = data.path(field).asText();
+        assertTrue(image.startsWith("data:image/"));
+        byte[] bytes = java.util.Base64.getDecoder().decode(image.substring(image.indexOf(',') + 1));
+        var decoded = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+        assertEquals(data.path(field + "Width").asInt(), decoded.getWidth());
+        assertEquals(data.path(field + "Height").asInt(), decoded.getHeight());
+    }
+
+    /** 从隔离 Redis 内部读取本次生成的夹具答案，构造 SDK 原生的可重复验收输入。 */
+    private String trackBody(JsonNode challenge) throws Exception {
+        String id = challenge.path("id").asText();
+        String key = captchaKey("image", id);
+        assertTrue(captchaRedis.getExpire(key) >= 118);
+        var state = CAPTCHA_JSON.readTree(captchaRedis.opsForValue().get(key));
+        int width = challenge.path("backgroundImageWidth").asInt();
+        double distance = state.path("answer").path("percentage").asDouble() * width;
+        List<Map<String, Object>> points = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            points.add(Map.of("x", distance * i / 19, "y", i % 3, "t", i * 40,
+                    "type", i == 0 ? "down" : i == 19 ? "up" : "move"));
+        }
+        return CAPTCHA_JSON.writeValueAsString(Map.of("id", id, "data", Map.of(
+                "bgImageWidth", width, "bgImageHeight", challenge.path("backgroundImageHeight").asInt(),
+                "templateImageWidth", challenge.path("templateImageWidth").asInt(),
+                "templateImageHeight", challenge.path("templateImageHeight").asInt(), "left", 0, "top", 0,
+                "startTime", 1000, "stopTime", 1760, "trackList", points)));
+    }
+
+    private String ticket(String scene) throws Exception {
+        var response = mockMvc.perform(post("/web/auth/captcha/verify").contentType(MediaType.APPLICATION_JSON)
+                        .content(trackBody(challenge(scene))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200)).andReturn().getResponse();
+        return CAPTCHA_JSON.readTree(response.getContentAsByteArray()).path("data").path("captchaTicket").asText();
+    }
+
+    private List<JsonNode> race(String path, String body) throws Exception {
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<JsonNode> request = () -> {
+                start.await();
+                var response = mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
+                        .andExpect(status().isOk()).andReturn().getResponse();
+                return CAPTCHA_JSON.readTree(response.getContentAsByteArray());
+            };
+            var first = executor.submit(request);
+            var second = executor.submit(request);
+            start.countDown();
+            return List.of(first.get(10, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private String captchaKey(String kind, String id) throws Exception {
+        return "acgbox:web-auth:captcha:" + kind + ":" + java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(id.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private void expireSoon(String key) throws Exception {
+        assertTrue(captchaRedis.expire(key, Duration.ofMillis(1)));
+        for (int attempt = 0; attempt < 20 && captchaRedis.hasKey(key); attempt++) Thread.sleep(10);
+        assertFalse(captchaRedis.hasKey(key));
+    }
+
+    private String withTicket(String body, String ticket) {
+        return body.substring(0, body.length() - 1) + ",\"captchaTicket\":\"" + ticket + "\"}";
     }
 
     @Test
@@ -765,7 +903,8 @@ class WebLoginControllerTests {
             LoginController.class, LoginServiceImpl.class, JwtServiceImpl.class,
             EmailVerificationServiceImpl.class, GlobalExceptionHandler.class,
             WebRegisterController.class, WebRegisterServiceImpl.class, WebCaptchaController.class,
-            WebCaptchaProperties.class, WebCaptchaService.class, WebOtpSubmissionConfig.class, WebOtpSubmissionLimit.class,
+            WebCaptchaProperties.class, WebCaptchaService.class, TianaiSliderCaptcha.class,
+            WebOtpSubmissionConfig.class, WebOtpSubmissionLimit.class,
             PublicCatalogController.class, TestController.class})
     static class TestConfig {
     }

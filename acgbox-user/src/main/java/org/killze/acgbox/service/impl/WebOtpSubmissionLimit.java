@@ -37,13 +37,27 @@ public class WebOtpSubmissionLimit {
     /** 被拦截的请求不续期，Redis 不可用时不继续验码。 */
     public void check(String source) {
         String key = "acgbox:web-auth:otp:source:" + WebCaptchaService.digest(source);
+        applyLimit(key, limit, windowSeconds, false);
+    }
+
+    /** 取图和滑块校验共享来源额度，但不占用邮件 OTP 的提交额度。 */
+    public void checkCaptcha(String source) {
+        String key = "acgbox:web-auth:captcha:source:" + WebCaptchaService.digest(source);
+        applyLimit(key, 20, 60L, true);
+    }
+
+    private void applyLimit(String key, int limit, long windowSeconds, boolean captcha) {
         Long result;
         try {
             result = redis.execute(SUBMIT, List.of(key), Integer.toString(limit), Long.toString(windowSeconds));
         } catch (DataAccessException exception) {
-            throw new BusinessException("验证码服务暂不可用，请稍后重试");
+            throw unavailable(captcha);
         }
-        if (result == null || result < 0) throw new BusinessException("验证码服务暂不可用，请稍后重试");
+        if (result == null || result < 0) throw unavailable(captcha);
         if (result > 0) throw WebAuthException.throttled(result);
+    }
+
+    private BusinessException unavailable(boolean captcha) {
+        return captcha ? WebAuthException.captchaUnavailable() : new BusinessException("验证码服务暂不可用，请稍后重试");
     }
 }

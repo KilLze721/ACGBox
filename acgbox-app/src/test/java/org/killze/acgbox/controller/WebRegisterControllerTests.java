@@ -104,9 +104,6 @@ class WebRegisterControllerTests {
     private EmailVerificationService emailVerificationService;
 
     @MockitoBean
-    private org.killze.acgbox.service.impl.TencentCaptchaClient captchaClient;
-
-    @MockitoBean
     private org.springframework.data.redis.core.StringRedisTemplate redis;
 
     private MockMvc mockMvc;
@@ -289,6 +286,7 @@ class WebRegisterControllerTests {
     @Import({SecurityConfig.class, JwtConfig.class, WebRegisterController.class, WebRegisterServiceImpl.class,
             WebLoginController.class, WebLoginServiceImpl.class,
             org.killze.acgbox.config.WebCaptchaProperties.class, org.killze.acgbox.service.impl.WebCaptchaService.class,
+            org.killze.acgbox.service.impl.TianaiSliderCaptcha.class, org.killze.acgbox.service.impl.WebOtpSubmissionLimit.class,
             JwtServiceImpl.class, LoginController.class, LoginServiceImpl.class,
             GlobalExceptionHandler.class, TestController.class})
     static class TestConfig {

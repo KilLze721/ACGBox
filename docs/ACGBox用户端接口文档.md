@@ -172,6 +172,8 @@ GET /web/book/detail/12
 | `/web/login/email-code/send` | POST | 发送邮箱登录验证码 |
 | `/web/login/email-code` | POST | 邮箱验证码登录 |
 | `/web/auth/captcha-config` | GET | 公开人机验证配置 |
+| `/web/auth/captcha/challenge` | GET | 获取指定用途的滑块挑战 |
+| `/web/auth/captcha/verify` | POST | 校验滑块轨迹并领取一次性业务票据 |
 
 只放行表中的方法和准确路径，其余未公开路径仍需认证。POST 请求体为 `application/json`，响应沿用 `Result<T>`。普通业务反馈使用 HTTP 200，提交限流使用 HTTP 429，见 [3.6](#36-人机验证与验证码提交保护)。不会返回密码哈希、验证码或邮件内容。
 
@@ -188,7 +190,7 @@ Content-Type: application/json
 | --- | --- | --- | --- |
 | email | String | 是 | 邮箱格式，最长 254 字符；去除首尾空格后**区分大小写**精确匹配账号邮箱 |
 | password | String | 是 | 按提交原值校验，不去除空格、不转换大小写 |
-| captchaTicket / captchaRandstr | String | 需要挑战时必填 | 来自 `passwordRetry` 场景，首次可以不传 |
+| captchaTicket | String | 需要挑战时必填 | 天爱滑块在 `passwordRetry` 场景验证后由后端签发，首次可以不传 |
 
 ```json
 {
@@ -210,7 +212,7 @@ POST /web/login/email-code/send
 | 字段 | 类型 | 必填 | 规则 |
 | --- | --- | --- | --- |
 | email | String | 是 | 与 3.1 相同的邮箱格式和大小写匹配规则 |
-| captchaTicket / captchaRandstr | String | 人机验证开启时必填 | 来自 `loginCode` 场景 |
+| captchaTicket | String | 人机验证开启时必填 | 来自 `loginCode` 场景的单次票据 |
 
 资格为：账号已存在、已启用、角色为 `USER`、`EDITOR` 或 `ADMIN`，且请求邮箱与账号当前录入的邮箱一致。**不要求 `email_verified_at` 非空**：管理端创建账号时可以录入邮箱但不写该时间，公开站也不额外要求邮箱预验证；发送地址取自账号数据库中的邮箱，成功验证并消费一次性验证码即代表本次登录持有该邮箱，接口不会因此创建账号、修改资料或回写验证时间。
 
@@ -276,7 +278,7 @@ POST /web/register/email-code/send
 | 字段 | 类型 | 必填 | 规则 |
 | --- | --- | --- | --- |
 | email | String | 是 | 邮箱格式，最长 254 字符 |
-| captchaTicket / captchaRandstr | String | 人机验证开启时必填 | 来自 `registerCode` 场景 |
+| captchaTicket | String | 人机验证开启时必填 | 来自 `registerCode` 场景的单次票据 |
 
 成功统一返回 `{"code":200,"message":"操作成功","data":null}`，不因邮箱是否已注册而变化。已注册邮箱也会走同一受理流程并可能收到验证码，但提交注册时会被拒绝并提示使用登录。
 
@@ -325,33 +327,45 @@ POST /web/register
 
 ### 3.6 人机验证与验证码提交保护
 
-匿名调用 `GET /web/auth/captcha-config`。关闭时返回 `{"code":200,"message":"操作成功","data":{"enabled":false}}`；开启且配置完整时示例如下，场景 ID 是字符串：
+匿名调用 `GET /web/auth/captcha-config`。关闭时 `data` 为 `{"enabled":false}`，开启时为 `{"enabled":true}`。
+
+开启后调用 `GET /web/auth/captcha/challenge?scene=registerCode` 取图。用途仅支持 `registerCode`（注册发码）、`loginCode`（登录发码）、`passwordRetry`（密码重试）。响应为 `Cache-Control: no-store`，`Result.data` 为 [天爱 Web SDK 1.5.6](https://doc.captcha.tianai.cloud/) 的原生滑块载荷：
 
 ```json
 {
   "code": 200, "message": "操作成功",
-  "data": {"enabled": true, "sceneIds": {"registerCode": "10001", "loginCode": "10002", "passwordRetry": "10003"}}
+  "data": {
+    "id": "<挑战ID>", "type": "SLIDER",
+    "backgroundImage": "<Base64 图片>", "templateImage": "<Base64 拼块>",
+    "backgroundImageWidth": 590, "backgroundImageHeight": 360,
+    "templateImageWidth": 110, "templateImageHeight": 360
+  }
 }
 ```
 
-三个动作各用一个独立腾讯云验证码应用。前端只提交回调的 `captchaTicket` 和 `captchaRandstr`，不提交场景 ID；服务端按路径选应用并调用 [腾讯云票据校验](https://cloud.tencent.com/document/api/1110/36926)。每张票只可用一次；无效、过期、跨场景、已使用或仅为容灾的票均不放行。发码通过人机验证后，仍需用邮件内的六位验证码提交注册或验证码登录，这两个请求体及成功响应不变。
+将 SDK 产生的原生 `{id,data}` 原样 POST 到 `/web/auth/captcha/verify`，其中 `data` 是 SDK 轨迹对象。不要另传用途或改写坐标；后端按挑战 ID 查用途。成功时 `Result.data` 为 `{"captchaTicket":"<单次业务票据>"}`。
+
+每张挑战有效 **120 秒**，只能尝试校验一次；失败或过期后重新取图，页面取消不触发业务操作。通过后只将 `captchaTicket` 加到对应的发码或密码重试请求体中。票据有效 **120 秒**、只能原子消费一次，无法跨用途使用。注册提交及邮箱验证码登录仍使用邮件中的六位验证码，请求和成功响应不变。
 
 | HTTP | Result.code | 前端处理 |
 | --- | --- | --- |
 | 200 | 4601 | 打开当前动作的人机验证；首次密码失败同样使用此码，可展示「邮箱或密码错误」 |
-| 200 | 4602 | 丢弃当前票据，重新发起人机验证 |
-| 200 | 4603 | 验证暂不可用，可稍后重试；开启但配置缺失时配置接口也返回此码 |
+| 200 | 4602 | 挑战、轨迹或票据无效、过期或已使用；重新请求挑战 |
+| 200 | 4603 | 验证暂不可用，可稍后重试；关闭时取图和验码也返回此码 |
 | 429 | 429 | 读取 `data.retryAfterSeconds` 倒计时；响应同时有 `Retry-After` |
 
 ```json
 {"code": 429, "message": "操作过于频繁，请稍后再试", "data": {"retryAfterSeconds": 37}}
 ```
 
+- 取图和滑块验码按来源共用 **20 次 / 60 秒**，在解析验码请求体前计数，与邮件验证码提交额度独立。
 - `POST /web/register` 与 `POST /web/login/email-code` 按来源共用 **20 次 / 60 秒**，在解析请求体之前占用额度，参数不合法或验证码缺失的请求也占用。
 - 同一精确邮箱、同一用途在 **10 分钟内累计最多 10 次失败**。验证码错误、未填、过期或账号不符合要求均计入；从第一次失败起计时，重发或被拦不会重置或续期，成功验码或窗口到期时清除。仍保留单码 5 分钟、5 次错误即失效及一次性消费。
 - 提交保护与人机验证开关独立。来源取容器解析的远端地址，业务代码不读取客户端自填的转发头。反代后的默认来源可能是代理地址；生产应限制后端只能由可信代理访问、由代理覆盖外部传入的转发头，并配置容器仅信任这些代理，验证获得真实客户端地址后再对外开放。
 
-**部署配置**：本地未配置腾讯云时可保持 `ACGBOX_WEB_CAPTCHA_ENABLED=false`（默认）。生产开启前，在 JAR 外私有配置设置 `ACGBOX_WEB_CAPTCHA_SECRET_ID`、`ACGBOX_WEB_CAPTCHA_SECRET_KEY` 及三组 `ACGBOX_WEB_CAPTCHA_{REGISTER,LOGIN,PASSWORD}_APP_ID` / `_APP_SECRET`，并确认前端域名已在腾讯云配置。只由配置接口公开应用 ID，切勿将 API 密钥或应用密钥放入前端或 Git。配置模板见 `config/application-secrets.example.yml`。
+**配置**：`ACGBOX_WEB_CAPTCHA_ENABLED=false` 为默认值；开启只需设为 `true` 并保证各后端实例使用同一 Redis，挑战兑换和票据消费通过 Redis Lua 原子执行。Java 使用 Maven Central 的天爱核心库 1.5.6，不引入 Spring Boot Starter；Vue 使用同版本 SDK。底图由应用本地绘制，拼块模板随核心库提供，许可随打包产物附带。旧验证码应用 ID 和密钥不再使用，腾讯云 COS 配置不受影响。配置模板见 `config/application-secrets.example.yml`。
+
+后端专项验收使用 JDK 21、Spring Boot 4.0.6、天爱核心库 1.5.6 和隔离 Redis 7.4.12。
 
 限流可配置为正整数：`ACGBOX_WEB_OTP_SOURCE_LIMIT`（20）、`ACGBOX_WEB_OTP_SOURCE_WINDOW_SECONDS`（60）、`ACGBOX_WEB_OTP_EMAIL_LIMIT`（10）、`ACGBOX_WEB_OTP_EMAIL_WINDOW_SECONDS`（600）。使用项目既有独立 Redis 实例部署，邮箱计数和验码在同一原子脚本执行。SMTP、Redis 与现有验证码配置仍按第 3.2、3.5 节准备。
 

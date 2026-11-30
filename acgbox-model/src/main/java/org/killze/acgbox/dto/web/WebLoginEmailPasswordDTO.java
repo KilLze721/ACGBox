@@ -27,13 +27,9 @@ public class WebLoginEmailPasswordDTO {
     @ToString.Exclude
     private String password;
 
-    /** 腾讯云前端回调票据，须由服务端按动作重新校验。 */
+    /** ACGBox 签发的单次滑块票据，按业务用途校验和消费。 */
     @ToString.Exclude
     private String captchaTicket;
-
-    /** 与票据成对提交的随机字符串。 */
-    @ToString.Exclude
-    private String captchaRandstr;
 
     /** 校验邮箱格式前去除首尾空格，不转换大小写。 */
     public void setEmail(String email) {
