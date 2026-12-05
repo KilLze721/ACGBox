@@ -52,6 +52,9 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Result<Void>> handleUploadSizeException(MaxUploadSizeExceededException e, HttpServletRequest request) {
+        if ("/web/account/profile".equals(request.getServletPath())) {
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).body(Result.error("头像文件不能超过 2 MiB"));
+        }
         return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
                 .body(Result.error(isExcelUpload(request) ? "Excel 文件不能超过 5 MiB，上传请求不能超过 6 MiB" : "图片不能超过 5 MiB，上传请求不能超过 6 MiB"));
     }

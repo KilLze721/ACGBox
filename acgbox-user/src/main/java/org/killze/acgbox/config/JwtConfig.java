@@ -4,6 +4,7 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
@@ -19,7 +20,7 @@ public class JwtConfig {
     @Value("${jwt.audience}")
     private String audience;
 
-    /** 公开站令牌受众，只用于公开站签发，管理端解码器不接受。 */
+    /** 公开站令牌受众，管理端解码器不接受。 */
     @Value("${jwt.web-audience:acgbox-web}")
     private String webAudience;
 
@@ -55,15 +56,24 @@ public class JwtConfig {
      * 配置管理端 JWT 解码器，校验签名、有效期、签发方和 jwt.audience。
      *
      * 公开站令牌的 audience 为 jwt.web-audience，在本解码器校验时即被拒绝，
-     * 不会进入权限映射，也不会被当成管理凭证。当前没有需要登录的公开资源，
-     * 因此暂不提供公开站解码器；后续增加受保护的 /web/** 接口时，应新增只接受
-     * jwt.web-audience 的独立校验链，不能复用本解码器，也不能只按 role 声明放行。
+     * 不会进入权限映射，也不会被当成管理凭证。
      */
     @Bean
+    @Primary
     public JwtDecoder jwtDecoder(
             SecretKey secretKey,
             @Value("${jwt.issuer}") String issuer,
             @Value("${jwt.audience}") String audience) {
+        return buildDecoder(secretKey, issuer, audience);
+    }
+
+    /** 供本人资料认证链显式使用，不替代管理端默认解码器。 */
+    @Bean
+    public JwtDecoder webJwtDecoder(SecretKey secretKey, @Value("${jwt.issuer}") String issuer) {
+        return buildDecoder(secretKey, issuer, webAudience);
+    }
+
+    private JwtDecoder buildDecoder(SecretKey secretKey, String issuer, String audience) {
         NimbusJwtDecoder jwtDecoder = NimbusJwtDecoder.withSecretKey(secretKey)
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();

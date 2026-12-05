@@ -1,15 +1,20 @@
 package org.killze.acgbox.config;
 
 import org.killze.acgbox.mapper.UserAccountMapper;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
 
 /**
  * Spring Security 安全配置类。
@@ -18,6 +23,22 @@ import org.springframework.security.web.SecurityFilterChain;
  */
 @Configuration
 public class SecurityConfig {
+
+    /** 仅本人资料的 GET 与 POST 接受公开站 JWT。 */
+    @Bean
+    @Order(1)
+    public SecurityFilterChain webProfileSecurityFilterChain(HttpSecurity http, UserAccountMapper userAccountMapper,
+                                                             @Qualifier("webJwtDecoder") JwtDecoder webJwtDecoder) throws Exception {
+        var paths = PathPatternRequestMatcher.withDefaults();
+        http.securityMatcher(new OrRequestMatcher(paths.matcher(HttpMethod.GET, "/web/account/profile"),
+                        paths.matcher(HttpMethod.POST, "/web/account/profile")))
+                .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.decoder(webJwtDecoder)
+                        .jwtAuthenticationConverter(accountAuthorities(userAccountMapper))));
+        return http.build();
+    }
 
     /**
      * 配置并注册安全过滤器链，在请求进入控制器前执行安全检查。
@@ -30,9 +51,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, UserAccountMapper userAccountMapper) throws Exception {
         // 校验数据库中的账号状态和令牌版本，再使用 JWT 中的角色生成权限。
-        JwtAccountAuthoritiesConverter authoritiesConverter = new JwtAccountAuthoritiesConverter(userAccountMapper);
-        JwtAuthenticationConverter jwtAuthenticationConverter = new JwtAuthenticationConverter();
-        jwtAuthenticationConverter.setJwtGrantedAuthoritiesConverter(authoritiesConverter);
+        JwtAuthenticationConverter jwtAuthenticationConverter = accountAuthorities(userAccountMapper);
 
         // 仅用户端目录读取入口、管理端登录入口和公开站登录入口允许匿名访问。
         http.authorizeHttpRequests(authorize -> authorize
@@ -74,6 +93,13 @@ public class SecurityConfig {
         );
 
         return http.build();
+    }
+
+    /** 两端的签名受众不同，但账号启用状态、版本和角色检查一致。 */
+    private JwtAuthenticationConverter accountAuthorities(UserAccountMapper mapper) {
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(new JwtAccountAuthoritiesConverter(mapper));
+        return converter;
     }
 
     /**

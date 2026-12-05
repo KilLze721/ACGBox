@@ -260,7 +260,7 @@ POST /web/login/email-code
 - 账号被禁用或删除后，或修改资料、重置密码导致 `token_version` 变化后，已签发的公开站令牌在下一次请求时返回 HTTP 401，需要重新登录。
 - 公开站暂无单独的退出登录接口，当前也无法通过管理端退出；客户端删除本地令牌即可结束本次使用，服务端使令牌失效需账号资料变更。令牌刷新（refresh token）仍未实现。
 - 本次变更之前签发的公开站令牌使用管理端受众且只可能属于 `USER`，服务端无法单独识别来源。这类旧令牌在到期前仍按 `USER` 处理：访问管理接口返回 HTTP 403，不会获得管理权限；已有用户端会话仍可正常浏览目录和详情（这两个接口本身匿名）。删除本地令牌或等待过期即可退出。
-- 当前没有需要登录的公开资源（`/web/**` 仍是匿名只读加登录入口），因此没有额外的公开站校验链。后续为 `/web/**` 增加受保护接口时，需要新增只接受 `jwt.web-audience` 的独立校验链，不能复用管理端解码器，也不能只按 `role` 放行。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
+- 当前公开站独立认证链只匹配本人资料的 GET、POST，使用 `jwt.web-audience`。其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
 
 ### 3.5 邮箱注册
 
@@ -378,3 +378,40 @@ POST /web/register
 
 后端使用获授权的隔离配置启动后，默认直连基址为 `http://localhost:8080`；端口以启动日志为准。Vue 开发代理使用 `/api` 前缀，例如 `/api/web/anime/detail/7` 会转发至后端 `/web/anime/detail/7`；登录接口同理，`/api/web/login/email-password` 转发至 `/web/login/email-password`。
 若本地后端端口有覆盖，前端联调时需使用相同的代理目标。浏览目录和详情不需要 JWT；登录接口匿名可调用，成功后公开站令牌只用于公开站请求，不能携带到管理端接口。管理端权限不受影响。
+
+## 5. 本人资料
+
+| 方法 | 后端路径 | 用途 |
+| --- | --- | --- |
+| GET | `/web/account/profile` | 读取当前账号自己的资料，也可用于刷新页头 |
+| POST | `/web/account/profile` | 以 `multipart/form-data` 保存当前账号资料 |
+
+两路均传 `Authorization: Bearer <公开站JWT>`；仅接受公开站受众，已启用的 USER、EDITOR、ADMIN 都只能访问自己。账号由令牌 `sub` 决定，不接收目标用户 ID。令牌无效、会话失效、错误受众或匿名请求返回 HTTP 401，成功均使用相同的 `Result.data`：
+
+```json
+{
+  "code": 200,
+  "message": "操作成功",
+  "data": {
+    "username": "box_0001",
+    "nickname": null,
+    "bio": null,
+    "avatarUrl": null,
+    "maskedEmail": "r***@example.com",
+    "emailVerified": true
+  }
+}
+```
+
+没有资料行时 `nickname`、`bio`、`avatarUrl` 均为 null，GET 不创建记录。展示名为空时用 `username`，头像为空时用字母头像；没有邮箱时 `maskedEmail` 为 null。账号编号、脱敏邮箱和验证状态只读。
+
+| POST 表单 | 规则 |
+| --- | --- |
+| `nickname` | 每次必传，去除两端空白后最多 20 个 Unicode 码点，可重名，空白保存为 null |
+| `bio` | 每次必传，最多 160 个 Unicode 码点，按纯文本展示并保留内部换行，空白保存为 null |
+| `avatarAction` | 每次必传，`KEEP` 保留保存时的当前头像，`REPLACE` 更换，`RESET` 恢复默认 |
+| `avatar` | 仅 `REPLACE` 时提交一个文件，真实格式为 PNG/JPEG、尺寸 512 × 512、单文件不超过 2 MiB；其他操作不得带文件 |
+
+头像地址由后端生成，客户端不能传 URL。普通校验或上传失败沿用业务 `Result` 错误；超限返回 HTTP 413。上传失败不更新资料；数据库确认回滚时后端尝试清理刚上传的对象。替换和重置不会自动删除旧头像对象。未开 COS 时仍可保存文本和重置头像。
+
+在目标库由用户应用 `sql/20261204_create_user_profile.sql` 后再启用资料功能。头像复用 `storage.cos` 配置；受限 COS 账号需对指定桶 `avatar/*` 允许上传及清理失败对象，不改变封面目录权限。

@@ -16,6 +16,12 @@
     <name>acgbox-common</name>
 
     <dependencies>
+        <!-- 封面与头像沿用同一个腾讯云 COS SDK 及客户端配置。 -->
+        <dependency>
+            <groupId>com.qcloud</groupId>
+            <artifactId>cos_api</artifactId>
+            <version>5.6.283</version>
+        </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>

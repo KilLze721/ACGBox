@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.net.URI;
 
 /**
- * COS 图片存储配置，凭证只从后端环境或外部私有配置读取。
+ * 封面和头像共用的 COS 配置，凭证只从后端环境或外部私有配置读取。
  */
 @Getter
 @Setter

@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 管理 COS 客户端生命周期，关闭功能时不创建客户端。
+ * 作品封面与用户头像共享 COS 客户端；关闭功能时不创建客户端。
  */
 @Configuration
 @EnableConfigurationProperties(CosStorageProperties.class)
