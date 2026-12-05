@@ -117,6 +117,7 @@ class SecurityConfigTests {
     private WebAccountProfileService webAccountProfileService;
 
     private static final String PROFILE = "/web/account/profile";
+    private static final String COLLECTION_VISIBILITY = "/web/account/collection-visibility";
 
     private UserAccount userAccount;
 
@@ -467,6 +468,91 @@ class SecurityConfigTests {
         verifyNoInteractions(webAccountProfileService);
     }
 
+    /** 仅精确的本人设置入口接受公开站凭证，且只接受明确的 JSON 布尔值。 */
+    @Test
+    void collectionVisibilityRejectsAnonymousWrongAudienceAndInvalidSetting() throws Exception {
+        mockMvc.perform(get(COLLECTION_VISIBILITY)).andExpect(status().isUnauthorized());
+        mockMvc.perform(post(COLLECTION_VISIBILITY).contentType("application/json").content("{\"collectionPublic\":true}"))
+                .andExpect(status().isUnauthorized());
+        String management = createToken("ADMIN");
+        mockMvc.perform(get(COLLECTION_VISIBILITY).header(HttpHeaders.AUTHORIZATION, "Bearer " + management))
+                .andExpect(status().isUnauthorized());
+        saveCollectionVisibility(management, "{\"collectionPublic\":true}").andExpect(status().isUnauthorized());
+        String web = createToken("USER", "1", 0L, "acgbox-web");
+        mockMvc.perform(get(COLLECTION_VISIBILITY + "/2").header(HttpHeaders.AUTHORIZATION, "Bearer " + web))
+                .andExpect(status().isUnauthorized());
+        for (String body : List.of("{}", "{\"collectionPublic\":null}", "{\"collectionPublic\":\"true\"}",
+                "{\"collectionPublic\":1}")) {
+            saveCollectionVisibility(web, body).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(500))
+                    .andExpect(jsonPath("$.message").value("collectionPublic 必须为布尔值"));
+        }
+        verifyNoInteractions(webAccountProfileService);
+    }
+
+    /** 旧资料按迁移默认私密，新账号读取不建行，两类保存均不覆盖另一类字段。 */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_PROFILE_PG_PORT", matches = "[0-9]+")
+    void collectionVisibilityAndProfileRemainIndependentOnPostgresql() throws Exception {
+        var db = profileFixture().jdbc();
+        String reader = createToken("USER", "1", 0L, "acgbox-web");
+        String editor = createToken("EDITOR", "2", 0L, "acgbox-web");
+        String admin = createToken("ADMIN", "3", 0L, "acgbox-web");
+        db.update("""
+                INSERT INTO user_profile (user_id, nickname, bio, avatar_url, updated_at)
+                VALUES (1, '已有昵称', '已有简介', 'https://img.example.invalid/avatar/old.png', '2000-01-01')
+                """);
+        new ResourceDatabasePopulator(new FileSystemResource("../sql/20261205_add_user_collection_visibility.sql"))
+                .execute(db.getDataSource());
+
+        readCollectionVisibility(reader, false);
+        readCollectionVisibility(editor, false);
+        readCollectionVisibility(admin, false);
+        org.junit.jupiter.api.Assertions.assertEquals(1, db.queryForObject("SELECT count(*) FROM user_profile", Integer.class));
+
+        saveCollectionVisibility(reader, "{\"collectionPublic\":true,\"userId\":2}").andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200)).andExpect(jsonPath("$.data.collectionPublic").value(true))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+        readCollectionVisibility(reader, true);
+        readCollectionVisibility(editor, false);
+        readProfile(reader).andExpect(jsonPath("$.data.nickname").value("已有昵称"))
+                .andExpect(jsonPath("$.data.bio").value("已有简介"))
+                .andExpect(jsonPath("$.data.avatarUrl").value("https://img.example.invalid/avatar/old.png"));
+        var updated = db.queryForObject("SELECT updated_at FROM user_profile WHERE user_id=1", java.sql.Timestamp.class);
+        org.junit.jupiter.api.Assertions.assertTrue(updated.after(java.sql.Timestamp.valueOf("2000-01-01 00:00:00")));
+        saveCollectionVisibility(reader, "{\"collectionPublic\":true}").andExpect(jsonPath("$.code").value(200));
+        org.junit.jupiter.api.Assertions.assertEquals(updated, db.queryForObject(
+                "SELECT updated_at FROM user_profile WHERE user_id=1", java.sql.Timestamp.class));
+
+        mockMvc.perform(profileForm(reader, "新昵称", "新简介", "KEEP")).andExpect(jsonPath("$.code").value(200));
+        readCollectionVisibility(reader, true);
+        saveCollectionVisibility(reader, "{\"collectionPublic\":false}").andExpect(jsonPath("$.data.collectionPublic").value(false));
+        readCollectionVisibility(reader, false);
+        saveCollectionVisibility(editor, "{\"collectionPublic\":true}").andExpect(jsonPath("$.data.collectionPublic").value(true));
+        readCollectionVisibility(editor, true);
+        readProfile(editor).andExpect(jsonPath("$.data.nickname").isEmpty()).andExpect(jsonPath("$.data.avatarUrl").isEmpty());
+        readCollectionVisibility(reader, false);
+
+        db.update("UPDATE user_account SET enabled=false WHERE id=2");
+        saveCollectionVisibility(editor, "{\"collectionPublic\":false}").andExpect(status().isUnauthorized());
+        db.update("DELETE FROM user_account WHERE id=3");
+        mockMvc.perform(get(COLLECTION_VISIBILITY).header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private ResultActions saveCollectionVisibility(String token, String body) throws Exception {
+        return mockMvc.perform(post(COLLECTION_VISIBILITY).header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .contentType("application/json").content(body));
+    }
+
+    private void readCollectionVisibility(String token, boolean expected) throws Exception {
+        mockMvc.perform(get(COLLECTION_VISIBILITY).header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.collectionPublic").value(expected))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")));
+    }
+
     /** 通过公开站 JWT 和真实 PostgreSQL 验证资料、头像及失败回滚；COS 使用替身。 */
     @Test
     @EnabledIfEnvironmentVariable(named = "ACGBOX_TEST_PROFILE_PG_PORT", matches = "[0-9]+")
@@ -578,6 +664,8 @@ class SecurityConfigTests {
                 )
                 """);
         new ResourceDatabasePopulator(new FileSystemResource("../sql/20261204_create_user_profile.sql")).execute(source);
+        // 每个用例从旧结构开始，资料编辑的回归测试不会误用新隐私列。
+        db.execute("ALTER TABLE user_profile DROP COLUMN IF EXISTS collection_public");
         db.execute("ALTER TABLE user_profile DROP CONSTRAINT IF EXISTS fixture_reject_nickname");
         db.execute("TRUNCATE user_profile, user_account");
         db.update("""
@@ -606,6 +694,12 @@ class SecurityConfigTests {
                 .when(webAccountProfileService).get(anyLong(), anyLong());
         doAnswer(call -> service.save(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3)))
                 .when(webAccountProfileService).save(anyLong(), anyLong(), any(), org.mockito.ArgumentMatchers.nullable(org.springframework.web.multipart.MultipartFile.class));
+        doAnswer(call -> service.getCollectionVisibility(call.getArgument(0), call.getArgument(1)))
+                .when(webAccountProfileService).getCollectionVisibility(anyLong(), anyLong());
+        doAnswer(call -> {
+            service.saveCollectionVisibility(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+            return null;
+        }).when(webAccountProfileService).saveCollectionVisibility(anyLong(), anyLong(), org.mockito.ArgumentMatchers.anyBoolean());
         return new ProfileFixture(db, props, cos);
     }
 

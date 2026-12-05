@@ -260,7 +260,7 @@ POST /web/login/email-code
 - 账号被禁用或删除后，或修改资料、重置密码导致 `token_version` 变化后，已签发的公开站令牌在下一次请求时返回 HTTP 401，需要重新登录。
 - 公开站暂无单独的退出登录接口，当前也无法通过管理端退出；客户端删除本地令牌即可结束本次使用，服务端使令牌失效需账号资料变更。令牌刷新（refresh token）仍未实现。
 - 本次变更之前签发的公开站令牌使用管理端受众且只可能属于 `USER`，服务端无法单独识别来源。这类旧令牌在到期前仍按 `USER` 处理：访问管理接口返回 HTTP 403，不会获得管理权限；已有用户端会话仍可正常浏览目录和详情（这两个接口本身匿名）。删除本地令牌或等待过期即可退出。
-- 当前公开站独立认证链只匹配本人资料的 GET、POST，使用 `jwt.web-audience`。其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
+- 当前公开站独立认证链只匹配本人资料和本人收藏可见性的 GET、POST，使用 `jwt.web-audience`。其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
 
 ### 3.5 邮箱注册
 
@@ -415,3 +415,22 @@ POST /web/register
 头像地址由后端生成，客户端不能传 URL。普通校验或上传失败沿用业务 `Result` 错误；超限返回 HTTP 413。上传失败不更新资料；数据库确认回滚时后端尝试清理刚上传的对象。替换和重置不会自动删除旧头像对象。未开 COS 时仍可保存文本和重置头像。
 
 在目标库由用户应用 `sql/20261204_create_user_profile.sql` 后再启用资料功能。头像复用 `storage.cos` 配置；受限 COS 账号需对指定桶 `avatar/*` 允许上传及清理失败对象，不改变封面目录权限。
+
+## 6. 本人收藏可见性
+
+| 方法 | 后端路径 | 用途 |
+| --- | --- | --- |
+| GET | `/web/account/collection-visibility` | 读取本人设置，不创建资料行 |
+| POST | `/web/account/collection-visibility` | 提交 JSON 保存本人设置 |
+
+Vue 通过 `/api/web/account/collection-visibility` 访问。与本人资料相同，使用公开站 Bearer JWT；已启用的 USER、EDITOR、ADMIN 只可访问自己的设置，不传目标账号 ID。成功响应包含 `Cache-Control: no-store`。匿名、会话失效或使用管理端令牌时返回 HTTP 401。
+
+POST 必须传 JSON 布尔字段 `collectionPublic`，例如 `{"collectionPublic":true}`；缺字段、null、字符串或数字均返回业务错误，不写入开关。两种方法成功响应形状相同：
+
+```json
+{"code":200,"message":"操作成功","data":{"collectionPublic":false}}
+```
+
+`true` 表示所有人可见，`false` 表示仅自己可见。旧资料及无资料行默认 `false`；首次保存可以建立资料行。该接口不覆盖昵称、简介和头像，原有资料保存也不会覆盖此开关。
+
+目标库先执行 `sql/20261204_create_user_profile.sql`，再执行 `sql/20261205_add_user_collection_visibility.sql`。第二个脚本是本接口的前置条件，不是原有资料接口的前置条件。本轮没有访客收藏读取接口或公开个人主页；今后实现公开列表时，服务端必须在查询、统计或返回他人收藏前校验此开关，缺记录按私密处理。

@@ -24,14 +24,16 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
 @Configuration
 public class SecurityConfig {
 
-    /** 仅本人资料的 GET 与 POST 接受公开站 JWT。 */
+    /** 仅本人资料与收藏可见性两个路径的 GET、POST 接受公开站 JWT。 */
     @Bean
     @Order(1)
     public SecurityFilterChain webProfileSecurityFilterChain(HttpSecurity http, UserAccountMapper userAccountMapper,
                                                              @Qualifier("webJwtDecoder") JwtDecoder webJwtDecoder) throws Exception {
         var paths = PathPatternRequestMatcher.withDefaults();
         http.securityMatcher(new OrRequestMatcher(paths.matcher(HttpMethod.GET, "/web/account/profile"),
-                        paths.matcher(HttpMethod.POST, "/web/account/profile")))
+                        paths.matcher(HttpMethod.POST, "/web/account/profile"),
+                        paths.matcher(HttpMethod.GET, "/web/account/collection-visibility"),
+                        paths.matcher(HttpMethod.POST, "/web/account/collection-visibility")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

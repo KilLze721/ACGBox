@@ -39,6 +39,20 @@ public class WebAccountProfileService {
         return view(account, profiles.selectById(userId));
     }
 
+    /** 没有资料行的账号默认私密，读取不补建记录。 */
+    public boolean getCollectionVisibility(Long userId, long version) {
+        activeAccount(userId, version, false);
+        return Boolean.TRUE.equals(profiles.selectCollectionPublic(userId));
+    }
+
+    /** 锁定当前有效账号后原子保存开关，和修改资料使用同一并发规则。 */
+    public void saveCollectionVisibility(Long userId, long version, boolean collectionPublic) {
+        transaction.executeWithoutResult(status -> {
+            activeAccount(userId, version, true);
+            profiles.saveCollectionPublic(userId, collectionPublic);
+        });
+    }
+
     /** 先上传新头像再写资料；数据库确认回滚时只回收本次新文件。 */
     public WebAccountProfileVO save(Long userId, long version, WebAccountProfileDTO dto, MultipartFile avatar) {
         String nickname = text(dto.nickname(), "昵称", 20, true);
