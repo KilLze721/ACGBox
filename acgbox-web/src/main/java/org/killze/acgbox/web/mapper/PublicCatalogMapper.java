@@ -29,6 +29,9 @@ public interface PublicCatalogMapper {
     /** 按公开条件读取详情，隐藏与不存在时均无查询结果。 */
     WorkRow selectDetail(@Param("anime") boolean anime, @Param("id") Long id);
 
+    /** 只读取公开作品 ID，供收藏和评分的可见性校验复用同一套公开条件。 */
+    Long selectVisibleWorkId(@Param("anime") boolean anime, @Param("id") long id);
+
     /** 按作品类型读取同系列公开作品，新旧关联标识重复时只返回一条。 */
     List<RelatedRow> selectRelatedWorks(@Param("anime") boolean anime, @Param("seriesId") Long seriesId,
                                        @Param("excludeId") Long excludeId);

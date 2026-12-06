@@ -24,7 +24,7 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
 @Configuration
 public class SecurityConfig {
 
-    /** 仅本人资料与收藏可见性两个路径的 GET、POST 接受公开站 JWT。 */
+    /** 公开站本人资料、收藏可见性与收藏读写路径接受公开站 JWT，其他路径不在此链内。 */
     @Bean
     @Order(1)
     public SecurityFilterChain webProfileSecurityFilterChain(HttpSecurity http, UserAccountMapper userAccountMapper,
@@ -33,7 +33,10 @@ public class SecurityConfig {
         http.securityMatcher(new OrRequestMatcher(paths.matcher(HttpMethod.GET, "/web/account/profile"),
                         paths.matcher(HttpMethod.POST, "/web/account/profile"),
                         paths.matcher(HttpMethod.GET, "/web/account/collection-visibility"),
-                        paths.matcher(HttpMethod.POST, "/web/account/collection-visibility")))
+                        paths.matcher(HttpMethod.POST, "/web/account/collection-visibility"),
+                        paths.matcher(HttpMethod.GET, "/web/account/collection"),
+                        paths.matcher(HttpMethod.POST, "/web/account/collection/status"),
+                        paths.matcher(HttpMethod.POST, "/web/account/collection/rating")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -55,11 +58,12 @@ public class SecurityConfig {
         // 校验数据库中的账号状态和令牌版本，再使用 JWT 中的角色生成权限。
         JwtAuthenticationConverter jwtAuthenticationConverter = accountAuthorities(userAccountMapper);
 
-        // 仅用户端目录读取入口、管理端登录入口和公开站登录入口允许匿名访问。
+        // 仅用户端目录读取入口、社区评分、管理端登录入口和公开站登录入口允许匿名访问。
         http.authorizeHttpRequests(authorize -> authorize
                 .requestMatchers(HttpMethod.GET, "/web/anime/page", "/web/book/page",
                         "/web/anime/filters", "/web/book/filters",
                         "/web/anime/detail/{id}", "/web/book/detail/{id}",
+                        "/web/catalog/rating-summary",
                         "/web/auth/captcha-config", "/web/auth/captcha/challenge").permitAll()
                 .requestMatchers(HttpMethod.POST, "/web/auth/captcha/verify").permitAll()
                 .requestMatchers(HttpMethod.POST,

@@ -260,7 +260,7 @@ POST /web/login/email-code
 - 账号被禁用或删除后，或修改资料、重置密码导致 `token_version` 变化后，已签发的公开站令牌在下一次请求时返回 HTTP 401，需要重新登录。
 - 公开站暂无单独的退出登录接口，当前也无法通过管理端退出；客户端删除本地令牌即可结束本次使用，服务端使令牌失效需账号资料变更。令牌刷新（refresh token）仍未实现。
 - 本次变更之前签发的公开站令牌使用管理端受众且只可能属于 `USER`，服务端无法单独识别来源。这类旧令牌在到期前仍按 `USER` 处理：访问管理接口返回 HTTP 403，不会获得管理权限；已有用户端会话仍可正常浏览目录和详情（这两个接口本身匿名）。删除本地令牌或等待过期即可退出。
-- 当前公开站独立认证链只匹配本人资料和本人收藏可见性的 GET、POST，使用 `jwt.web-audience`。其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
+- 当前公开站独立认证链只匹配本人资料、本人收藏可见性以及本人收藏读写的 GET、POST，使用 `jwt.web-audience`。其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
 
 ### 3.5 邮箱注册
 
@@ -434,3 +434,72 @@ POST 必须传 JSON 布尔字段 `collectionPublic`，例如 `{"collectionPublic
 `true` 表示所有人可见，`false` 表示仅自己可见。旧资料及无资料行默认 `false`；首次保存可以建立资料行。该接口不覆盖昵称、简介和头像，原有资料保存也不会覆盖此开关。
 
 目标库先执行 `sql/20261204_create_user_profile.sql`，再执行 `sql/20261205_add_user_collection_visibility.sql`。第二个脚本是本接口的前置条件，不是原有资料接口的前置条件。本轮没有访客收藏读取接口或公开个人主页；今后实现公开列表时，服务端必须在查询、统计或返回他人收藏前校验此开关，缺记录按私密处理。
+
+## 7. 收藏、个人评分与社区评分
+
+| 方法 | 后端路径 | 用途 |
+| --- | --- | --- |
+| GET | `/web/account/collection` | 读取本人对一部作品的收藏状态与评分 |
+| POST | `/web/account/collection/status` | 设置、切换或取消本人收藏 |
+| POST | `/web/account/collection/rating` | 设置或清除本人评分 |
+| GET | `/web/catalog/rating-summary` | 游客读取社区评分聚合 |
+
+三个 `/web/account/collection` 路径与本人资料相同，必须携带公开站 `Authorization: Bearer <JWT>`，只接受公开站受众；账号由令牌 `sub` 决定，不接收目标账号 ID。匿名、错误受众或会话失效返回 HTTP 401。社区评分接口匿名可读。
+
+### 7.1 本人收藏与评分
+
+GET 参数为 `targetType=ANIME|BOOK` 和 `targetId=正整数`。未收藏时两项均为 null：
+
+```json
+{"code":200,"message":"操作成功","data":{"status":null,"rating":null}}
+```
+
+`status` 取值：`WANT`（想看/想读）、`DOING`（在看/在读）、`DONE`（看过/读过）、`ON_HOLD`（搁置）、`DROPPED`（抛弃）。
+
+```http
+POST /web/account/collection/status
+
+{"targetType":"ANIME","targetId":7,"status":"DOING"}
+```
+
+`status` 字段必须显式提供，值为 null 时取消收藏。切换状态保留已有评分；取消收藏连同个人评分一起删除。重复或并发提交同一作品只保留一条收藏，不会重复创建。
+
+```http
+POST /web/account/collection/rating
+
+{"targetType":"ANIME","targetId":7,"rating":8}
+```
+
+`rating` 字段必须显式提供，只接受 1 到 10 的整数；`0`、小数、字符串、布尔值或越界值都返回业务错误，不会隐式转成 null 或整数。显式 null 清除评分并保留收藏。未收藏时评分返回“请先收藏作品后再评分”，不会自动创建收藏，也不会恢复已删除的记录。
+
+两种写操作成功后都返回最终状态：
+
+```json
+{"code":200,"message":"操作成功","data":{"status":"DONE","rating":8}}
+```
+
+取消收藏后返回 `{"status":null,"rating":null}`。错误沿用现有业务 `Result`（HTTP 200、`code` 为 500、`message` 为可展示提示）；作品不存在、被隐藏或未公开时返回“作品不存在或未公开”。作品类型和 ID 校验与公开详情一致，动画与书籍的相同数字 ID 互相独立。
+
+### 7.2 社区评分
+
+```http
+GET /web/catalog/rating-summary?targetType=ANIME&targetId=7
+```
+
+匿名可读，只返回聚合值：
+
+```json
+{"code":200,"message":"操作成功","data":{"average":8.3,"count":3,"distribution":[0,0,0,0,0,0,0,2,1,0]}}
+```
+
+- `average` 是 1 到 10 分的平均分，保留一位小数；没有有效评分时为 null。
+- `count` 是参与评分的账号数，没有评分时为 0。
+- `distribution` 固定十项，依次对应 1 到 10 分，每项为非负整数。
+- 只统计公开作品下 `user_collection.rating` 的 1 到 10 有效评分，不读取管理端 `personal_rating`，也不返回任何账号或单条评分。
+- 隐藏或不存在作品返回“作品不存在或未公开”。
+
+### 7.3 数据库与部署
+
+在目标库执行 `sql/20261206_create_user_collection.sql`。脚本只依赖 `public.user_account`，可在 `20261204_create_user_profile.sql`、`20261205_add_user_collection_visibility.sql` 之后或独立执行；不会修改用户资料、收藏可见性或其他既有表，可重复执行。
+
+`user_collection` 以 `(user_id, target_type, target_id)` 为唯一标识；`rating` 由数据库约束在 1 到 10，状态受枚举约束，删除账号时收藏随外键级联删除。`user_profile.collection_public` 仍只负责个人收藏列表可见性，与收藏内容的读写分开。

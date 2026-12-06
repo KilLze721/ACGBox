@@ -92,6 +92,12 @@
         WHERE w.id = #{id} AND <include refid="publicOnly"/>
     </select>
 
+    <select id="selectVisibleWorkId" resultType="java.lang.Long">
+        SELECT w.id FROM <include refid="workTable"/>
+        <include refid="visibilityJoin"/>
+        WHERE w.id = #{id} AND <include refid="publicOnly"/>
+    </select>
+
     <select id="selectRelatedWorks" resultType="org.killze.acgbox.web.mapper.PublicCatalogMapper$RelatedRow">
         SELECT w.id, w.name, w.cover_image_url, <include refid="dateColumn"/> AS work_date,
                t.id AS type_id, t.name AS type_name
