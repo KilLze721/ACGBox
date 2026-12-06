@@ -2,6 +2,8 @@
 -- 本脚本只新增 public.user_collection，用于本人收藏状态和个人评分；
 -- 收藏列表可见性仍由 public.user_profile.collection_public 控制，本脚本不修改该字段。
 -- 作品类型和 ID 与公开站一致（ANIME、BOOK 与对应主表 ID），作品可见性由后端查询校验。
+-- 作品 ID 与 anime.id、book.id 同为 integer；已执行旧版 bigint 脚本的库，
+-- 请继续执行 sql/20261207_align_user_collection_target_id.sql 完成列类型升级。
 -- 可重复执行：已存在的表、索引和注释不会被重建。
 
 BEGIN;
@@ -9,7 +11,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS public.user_collection (
     user_id bigint NOT NULL,
     target_type varchar(16) NOT NULL,
-    target_id bigint NOT NULL,
+    target_id integer NOT NULL,
     status varchar(16) NOT NULL,
     rating smallint,
     created_at timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,

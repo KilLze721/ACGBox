@@ -502,4 +502,8 @@ GET /web/catalog/rating-summary?targetType=ANIME&targetId=7
 
 在目标库执行 `sql/20261206_create_user_collection.sql`。脚本只依赖 `public.user_account`，可在 `20261204_create_user_profile.sql`、`20261205_add_user_collection_visibility.sql` 之后或独立执行；不会修改用户资料、收藏可见性或其他既有表，可重复执行。
 
+本轮把 `user_collection.target_id` 对齐为 `integer`，与 `anime.id`、`book.id` 一致；`user_id` 仍为 `bigint`。新装库执行 `20261206_create_user_collection.sql` 即得到 integer 列。已经执行过旧版 `20261206`（当时 `target_id` 为 bigint）的库，需在目标库补执行 `sql/20261207_align_user_collection_target_id.sql`：脚本只在 `target_id` 仍为 bigint 时转换，已经对齐或新装库不会重复改表，转换后收藏、评分、主键和索引均保留。两个脚本都可重复执行。
+
+`20261207` 的转换与脚本事务同成败；若存量 `target_id` 超出 integer 范围，转换语句报错并回滚整个脚本，原数据保持不变，不会截断或删除记录，需要先人工核查超范围记录后再执行。该脚本使用 PostgreSQL 匿名代码块，请使用 psql、Navicat 等支持 `$$` 块的客户端执行。
+
 `user_collection` 以 `(user_id, target_type, target_id)` 为唯一标识；`rating` 由数据库约束在 1 到 10，状态受枚举约束，删除账号时收藏随外键级联删除。`user_profile.collection_public` 仍只负责个人收藏列表可见性，与收藏内容的读写分开。
