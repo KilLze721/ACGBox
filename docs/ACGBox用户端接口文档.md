@@ -260,7 +260,7 @@ POST /web/login/email-code
 - 账号被禁用或删除后，或修改资料、重置密码导致 `token_version` 变化后，已签发的公开站令牌在下一次请求时返回 HTTP 401，需要重新登录。
 - 公开站暂无单独的退出登录接口，当前也无法通过管理端退出；客户端删除本地令牌即可结束本次使用，服务端使令牌失效需账号资料变更。令牌刷新（refresh token）仍未实现。
 - 本次变更之前签发的公开站令牌使用管理端受众且只可能属于 `USER`，服务端无法单独识别来源。这类旧令牌在到期前仍按 `USER` 处理：访问管理接口返回 HTTP 403，不会获得管理权限；已有用户端会话仍可正常浏览目录和详情（这两个接口本身匿名）。删除本地令牌或等待过期即可退出。
-- 当前公开站独立认证链只匹配本人资料、本人收藏可见性以及本人收藏读写的 GET、POST，使用 `jwt.web-audience`。其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
+- 当前公开站独立认证链只匹配本人资料、本人收藏可见性、本人收藏读写和本人收藏列表的 GET、POST，使用 `jwt.web-audience`。游客个人主页与公开收藏列表另有单独的匿名链，不解析 Bearer 令牌；其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
 
 ### 3.5 邮箱注册
 
@@ -507,3 +507,71 @@ GET /web/catalog/rating-summary?targetType=ANIME&targetId=7
 `20261207` 的转换与脚本事务同成败；若存量 `target_id` 超出 integer 范围，转换语句报错并回滚整个脚本，原数据保持不变，不会截断或删除记录，需要先人工核查超范围记录后再执行。该脚本使用 PostgreSQL 匿名代码块，请使用 psql、Navicat 等支持 `$$` 块的客户端执行。
 
 `user_collection` 以 `(user_id, target_type, target_id)` 为唯一标识；`rating` 由数据库约束在 1 到 10，状态受枚举约束，删除账号时收藏随外键级联删除。`user_profile.collection_public` 仍只负责个人收藏列表可见性，与收藏内容的读写分开。
+
+## 8. 个人主页与收藏列表
+
+Vue 公开站使用 `/users/:userId` 展示个人主页；本人从已登录头像进入自己的路径。后端路径与页面路径不同：
+
+| 方法 | 后端路径 | 认证 |
+| --- | --- | --- |
+| GET | `/web/users/{userId}/profile` | 游客可读 |
+| GET | `/web/users/{userId}/collections` | 游客可读，按本人公开设置 |
+| GET | `/web/account/collections` | 公开站 Bearer JWT，只读取本人 |
+
+两个 `/web/users/{userId}/**` 路径匿名可访问，即使请求携带本人或管理端令牌，也只按公开视角返回，不会获得本人特权。`/web/account/collections` 只按 JWT `sub` 定位账号，不接收 `userId`；退出登录、换号或令牌失效后不能再读取。三个接口成功响应都带 `Cache-Control: no-store`。
+
+### 8.1 公开资料
+
+```http
+GET /web/users/2/profile
+```
+
+```json
+{"code":200,"message":"操作成功","data":{"username":"box_0002","nickname":"昵称","avatarUrl":"https://img.example.invalid/a.png","bio":"简介"}}
+```
+
+- 只返回 `username`、`nickname`、`avatarUrl`、`bio`，不返回邮箱、脱敏邮箱、验证状态、角色或其他账号信息。
+- 账号不存在或已禁用返回业务错误 `用户不存在或已被禁用`。
+- 没有 `user_profile` 记录时 `username` 仍然有效，`nickname`、`avatarUrl`、`bio` 为 null，由前端沿用现有回退（昵称显示账号编号、头像显示默认字母头像）。
+- 本人资料仍使用 [第 5 节](#5-本人资料) 的 `GET /web/account/profile`，不重复实现。
+
+### 8.2 收藏列表
+
+```http
+GET /web/account/collections?targetType=ANIME&status=DONE&page=1
+GET /web/users/2/collections?targetType=BOOK&page=2
+```
+
+| 参数 | 规则 |
+| --- | --- |
+| page | 页码从 1 开始，省略为 1，只接受正整数；非法值返回业务错误 |
+| targetType | 可省略；`ANIME` 或 `BOOK`，大小写敏感 |
+| status | 可省略；`WANT`、`DOING`、`DONE`、`ON_HOLD`、`DROPPED` |
+
+每页固定 20 条，客户端不能调整。排序为 `createdAt` 倒序，同一时间按 `targetType`、`targetId` 升序稳定分页。类型和状态可以同时筛选，动画与书籍的相同数字 ID 分别成行。
+
+公开可见：
+
+```json
+{
+  "code": 200, "message": "操作成功",
+  "data": {
+    "visible": true,
+    "rows": [{"targetType": "ANIME", "targetId": 7, "name": "示例动画", "coverUrl": null,
+              "status": "DONE", "rating": 8, "createdAt": "2026-12-01T10:00:00", "available": true}],
+    "total": 21, "page": 1, "pageSize": 20, "totalPages": 2
+  }
+}
+```
+
+私密时公开列表只返回可见性，不查询也不返回条目、总数、统计和评分：
+
+```json
+{"code":200,"message":"操作成功","data":{"visible":false}}
+```
+
+- 本人列表始终 `visible:true`，包含已下架或已删除的作品：这些行 `available:false`、`name:null`、`coverUrl:null`，页面显示“作品暂不可查看”且不提供详情入口，但仍计入本人总数。
+- 公开列表只保留当前可公开、且主表仍存在的作品，`total` 与条目使用同一过滤条件，只统计这些作品；行内 `available` 为 true。
+- `rating` 为本人评分，取值 1 到 10 或 null；`createdAt` 是首次收藏时间，之后修改状态或评分不会改变它。
+- `user_profile.collection_public` 缺省或没有资料行时按私密处理；关闭公开后下一次请求立即生效。公开列表不返回本人已隐藏的作品名称、封面或数量。
+- 账号不存在或禁用时返回 `用户不存在或已被禁用`；参数非法返回对应业务错误，均沿用现有 `Result`（HTTP 200、`code` 500）。

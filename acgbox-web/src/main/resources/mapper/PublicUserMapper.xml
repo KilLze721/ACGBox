@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.killze.acgbox.web.mapper.PublicUserMapper">
+
+    <!-- 作品同时满足：对应类型主表存在且未被 work_visibility 标记为隐藏。 -->
+    <sql id="available">
+        ((uc.target_type = 'ANIME' AND a.id IS NOT NULL)
+            OR (uc.target_type = 'BOOK' AND b.id IS NOT NULL))
+        AND COALESCE(wv.is_public, TRUE)
+    </sql>
+
+    <sql id="collectionFrom">
+        FROM user_collection uc
+        LEFT JOIN anime a ON uc.target_type = 'ANIME' AND a.id = uc.target_id
+        LEFT JOIN book b ON uc.target_type = 'BOOK' AND b.id = uc.target_id
+        LEFT JOIN work_visibility wv ON wv.target_type = uc.target_type AND wv.target_id = uc.target_id
+    </sql>
+
+    <!-- 列表与计数共用条件：本人视角保留全部记录，公开视角只保留可公开作品。 -->
+    <sql id="collectionFilters">
+        WHERE uc.user_id = #{userId}
+        <if test="publicOnly">AND <include refid="available"/></if>
+        <if test="targetType != null">AND uc.target_type = #{targetType}</if>
+        <if test="status != null">AND uc.status = #{status}</if>
+    </sql>
+
+    <select id="selectProfile" resultType="org.killze.acgbox.web.mapper.PublicUserMapper$ProfileRow">
+        SELECT a.username, p.nickname, p.avatar_url, p.bio
+        FROM user_account a
+        LEFT JOIN user_profile p ON p.user_id = a.id
+        WHERE a.id = #{userId} AND a.enabled = TRUE
+    </select>
+
+    <select id="selectCollectionPublic" resultType="java.lang.Boolean">
+        SELECT collection_public FROM user_profile WHERE user_id = #{userId}
+    </select>
+
+    <!-- 列顺序与 CollectionListRow 构造参数一致，MyBatis 按列序装配不可变记录。 -->
+    <select id="selectCollections" resultType="org.killze.acgbox.web.mapper.PublicUserMapper$CollectionListRow">
+        SELECT uc.target_type, uc.target_id,
+        CASE WHEN <include refid="available"/> THEN
+            CASE WHEN uc.target_type = 'ANIME' THEN a.name ELSE b.name END
+        END AS name,
+        CASE WHEN <include refid="available"/> THEN
+            CASE WHEN uc.target_type = 'ANIME' THEN a.cover_image_url ELSE b.cover_image_url END
+        END AS cover_url,
+        uc.status, uc.rating, uc.created_at,
+        <include refid="available"/> AS available
+        <include refid="collectionFrom"/>
+        <include refid="collectionFilters"/>
+        ORDER BY uc.created_at DESC, uc.target_type ASC, uc.target_id ASC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countCollections" resultType="long">
+        SELECT COUNT(*)
+        <include refid="collectionFrom"/>
+        <include refid="collectionFilters"/>
+    </select>
+</mapper>

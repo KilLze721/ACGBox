@@ -86,6 +86,41 @@ final class CollectionRequests {
         }
     }
 
+    /** 收藏列表页码从 1 开始，省略时按 1 处理，不接受小数或非数字。 */
+    static int page(String value) {
+        if (value == null || value.isBlank()) {
+            return 1;
+        }
+        if (!value.matches("[0-9]+")) {
+            throw new BusinessException("page 必须为大于等于 1 的整数");
+        }
+        try {
+            int page = Integer.parseInt(value);
+            if (page < 1) {
+                throw new BusinessException("page 必须为大于等于 1 的整数");
+            }
+            return page;
+        } catch (NumberFormatException exception) {
+            throw new BusinessException("page 必须为大于等于 1 的整数");
+        }
+    }
+
+    /** 公开个人主页路径中的账号 ID，只接受正的十进制整数。 */
+    static long publicUserId(String value) {
+        if (value == null || !value.matches("[0-9]+")) {
+            throw new BusinessException("userId 必须为有效的用户 ID");
+        }
+        try {
+            long userId = Long.parseLong(value);
+            if (userId < 1) {
+                throw new BusinessException("userId 必须为有效的用户 ID");
+            }
+            return userId;
+        } catch (NumberFormatException exception) {
+            throw new BusinessException("userId 必须为有效的用户 ID");
+        }
+    }
+
     private static long parseWorkId(String targetId) {
         if (targetId == null || !targetId.matches("[0-9]+")) {
             throw new BusinessException("targetId 必须为有效的作品 ID");

@@ -36,12 +36,34 @@ public class SecurityConfig {
                         paths.matcher(HttpMethod.POST, "/web/account/collection-visibility"),
                         paths.matcher(HttpMethod.GET, "/web/account/collection"),
                         paths.matcher(HttpMethod.POST, "/web/account/collection/status"),
-                        paths.matcher(HttpMethod.POST, "/web/account/collection/rating")))
+                        paths.matcher(HttpMethod.POST, "/web/account/collection/rating"),
+                        paths.matcher(HttpMethod.GET, "/web/account/collections")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.decoder(webJwtDecoder)
                         .jwtAuthenticationConverter(accountAuthorities(userAccountMapper))));
+        return http.build();
+    }
+
+    /**
+     * 游客个人主页和公开收藏列表只按公开视角返回。
+     *
+     * 本链不配置资源服务器，请求携带的 Bearer 令牌不会被解析，
+     * 因此即使传入本人或管理端令牌也不会获得本人视角或额外权限。
+     */
+    @Bean
+    @Order(2)
+    public SecurityFilterChain publicUserSecurityFilterChain(HttpSecurity http) throws Exception {
+        var paths = PathPatternRequestMatcher.withDefaults();
+        http.securityMatcher(new OrRequestMatcher(
+                        paths.matcher(HttpMethod.GET, "/web/users/{userId}/profile"),
+                        paths.matcher(HttpMethod.GET, "/web/users/{userId}/collections")))
+                .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .formLogin(form -> form.disable())
+                .httpBasic(basic -> basic.disable());
         return http.build();
     }
 
