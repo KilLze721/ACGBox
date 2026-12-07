@@ -67,6 +67,11 @@ public class WebCaptchaService {
         return new WebCaptchaConfigVO(properties.isEnabled());
     }
 
+    /** 密码登录耗时日志使用，标明当前是否执行人机验证相关步骤。 */
+    public boolean enabled() {
+        return properties.isEnabled();
+    }
+
     /** 生成滑块，并把用途和校验数据一起写入 Redis。 */
     public WebCaptchaChallengeVO challenge(String scene) {
         requireEnabled();
@@ -122,44 +127,123 @@ public class WebCaptchaService {
 
     /** 密码校验失败后，仅后续提交要求滑块。 */
     public <T> T passwordAttempt(String email, String ticket, Supplier<T> authenticate) {
-        return protectedAttempt(email, ticket, "password:", Action.PASSWORD_RETRY, authenticate);
+        return passwordAttempt(email, ticket, authenticate, PasswordLoginTiming.disabled());
+    }
+
+    /** 密码登录专用入口，额外记录锁、失败标记和账号密码校验的分段耗时。 */
+    public <T> T passwordAttempt(String email, String ticket, Supplier<T> authenticate,
+                                 PasswordLoginTiming timing) {
+        return protectedAttempt(email, ticket, "password:", Action.PASSWORD_RETRY, authenticate, timing);
     }
 
     /** 邮箱验证码登录的重试状态与发码、密码登录分开。 */
     public <T> T emailCodeAttempt(String email, String ticket, Supplier<T> authenticate) {
-        return protectedAttempt(email, ticket, "email-code:", Action.LOGIN_CODE_RETRY, authenticate);
+        return protectedAttempt(email, ticket, "email-code:", Action.LOGIN_CODE_RETRY, authenticate,
+                PasswordLoginTiming.disabled());
     }
 
     /** 注册验码失败后的滑块票据不与注册发码或验证码登录互用。 */
     public <T> T registerAttempt(String email, String ticket, Supplier<T> register) {
-        return protectedAttempt(email, ticket, "register-code:", Action.REGISTER_CODE_RETRY, register);
+        return protectedAttempt(email, ticket, "register-code:", Action.REGISTER_CODE_RETRY, register,
+                PasswordLoginTiming.disabled());
     }
 
     /** 同一用途按邮箱串行处理，失败先反馈表单错误，再保护下一次提交。 */
-    private <T> T protectedAttempt(String email, String ticket, String scope, Action action, Supplier<T> authenticate) {
-        if (!properties.isEnabled()) return authenticate.get();
+    private <T> T protectedAttempt(String email, String ticket, String scope, Action action,
+                                   Supplier<T> authenticate, PasswordLoginTiming timing) {
+        if (!properties.isEnabled()) {
+            timing.captcha(false);
+            timing.beginCredential();
+            try {
+                return authenticate.get();
+            } catch (RuntimeException exception) {
+                timing.fail(PasswordLoginTiming.Stage.CREDENTIAL_VERIFY, exception);
+                throw exception;
+            } finally {
+                timing.endCredential();
+            }
+        }
+
+        timing.captcha(true);
         String prefix = PREFIX + scope + digest(email.trim());
         String owner = UUID.randomUUID().toString();
-        if (!reserve(prefix + ":lease", owner, PASSWORD_LEASE)) throw WebAuthException.captchaUnavailable();
+        boolean locked;
         try {
-            if (exists(prefix)) verify(action, ticket);
-            T result;
+            locked = reserve(prefix + ":lease", owner, PASSWORD_LEASE, timing);
+        } catch (RuntimeException exception) {
+            timing.fail(PasswordLoginTiming.Stage.LOCK_ACQUIRE, exception);
+            throw exception;
+        }
+        if (!locked) {
+            timing.fail(PasswordLoginTiming.Stage.LOCK_ACQUIRE);
+            throw WebAuthException.captchaUnavailable();
+        }
+        try {
+            boolean flagged;
+            timing.beginFlag();
             try {
-                result = authenticate.get();
-            } catch (WebAuthException exception) {
-                if (exception.getCode() != 500) throw exception;
-                redis.opsForValue().set(prefix, "1", CHALLENGE_TTL);
+                flagged = exists(prefix);
+            } catch (RuntimeException exception) {
+                timing.fail(PasswordLoginTiming.Stage.FLAG_READ, exception);
+                throw exception;
+            } finally {
+                timing.endFlag();
+            }
+            if (flagged) {
+                try {
+                    verify(action, ticket);
+                } catch (RuntimeException exception) {
+                    timing.fail(PasswordLoginTiming.Stage.TICKET_VERIFY, exception);
+                    throw exception;
+                }
+            }
+            T result;
+            WebAuthException mismatch = null;
+            timing.beginCredential();
+            try {
+                try {
+                    result = authenticate.get();
+                } catch (WebAuthException exception) {
+                    if (exception.getCode() != 500) {
+                        timing.fail(PasswordLoginTiming.Stage.CREDENTIAL_VERIFY, exception);
+                        throw exception;
+                    }
+                    mismatch = exception;
+                    result = null;
+                } catch (RuntimeException exception) {
+                    timing.fail(PasswordLoginTiming.Stage.CREDENTIAL_VERIFY, exception);
+                    throw exception;
+                }
+            } finally {
+                timing.endCredential();
+            }
+            if (mismatch != null) {
+                // 认证已失败；写失败标记不属于账号密码校验耗时。
+                try {
+                    redis.opsForValue().set(prefix, "1", CHALLENGE_TTL);
+                } catch (RuntimeException exception) {
+                    timing.fail(PasswordLoginTiming.Stage.FLAG_WRITE, exception);
+                    throw exception;
+                }
+                timing.fail(PasswordLoginTiming.Stage.CREDENTIAL_VERIFY, mismatch);
+                throw mismatch;
+            }
+            try {
+                redis.delete(prefix);
+            } catch (RuntimeException exception) {
+                timing.fail(PasswordLoginTiming.Stage.FLAG_CLEAR, exception);
                 throw exception;
             }
-            redis.delete(prefix);
             return result;
         } catch (DataAccessException exception) {
             throw WebAuthException.captchaUnavailable();
         } finally {
             try {
                 redis.execute(RELEASE, List.of(prefix + ":lease"), owner);
+                timing.releaseOk();
             } catch (DataAccessException ignored) {
                 // 释放失败时让短租约自然过期，不覆盖已确定的认证结果。
+                timing.releaseFailed();
             }
         }
     }
@@ -193,12 +277,28 @@ public class WebCaptchaService {
     }
 
     private boolean reserve(String key, String value, Duration ttl) {
+        return reserve(key, value, ttl, PasswordLoginTiming.disabled());
+    }
+
+    private boolean reserve(String key, String value, Duration ttl, PasswordLoginTiming timing) {
+        timing.beginLock();
         try {
             Boolean result = redis.opsForValue().setIfAbsent(key, value, ttl);
-            if (result == null) throw WebAuthException.captchaUnavailable();
+            if (result == null) {
+                timing.lockUnavailable();
+                throw WebAuthException.captchaUnavailable();
+            }
+            if (result) {
+                timing.lockAcquired();
+            } else {
+                timing.lockBusy();
+            }
             return result;
         } catch (DataAccessException exception) {
+            timing.lockRedisError();
             throw WebAuthException.captchaUnavailable();
+        } finally {
+            timing.endLock();
         }
     }
 
