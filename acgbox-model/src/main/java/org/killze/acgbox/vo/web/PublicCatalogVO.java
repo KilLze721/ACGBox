@@ -2,6 +2,7 @@ package org.killze.acgbox.vo.web;
 
 import org.killze.acgbox.vo.content.TagVO;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -16,15 +17,17 @@ public final class PublicCatalogVO {
     /** 作品中公开展示的参与公司职责。 */
     public record Company(Long companyId, String companyName, String role) { }
 
-    /** 公开动画目录条目，日期与字典资料可为空。 */
+    /** 公开动画目录条目，日期与字典资料可为空；后四项为社区评分与当前账号个人状态。 */
     public record Anime(Long id, String name, List<String> aliasNames, String coverImageUrl, Long status,
                         LocalDate airDate, Option broadcastType, Option adaptationType, List<TagVO> tags,
-                        List<Person> persons, List<Company> companies, Option region) { }
+                        List<Person> persons, List<Company> companies, Option region,
+                        BigDecimal average, long ratingCount, String myStatus, Integer myRating) { }
 
-    /** 公开书籍目录条目，日期与字典资料可为空。 */
+    /** 公开书籍目录条目，日期与字典资料可为空；后四项为社区评分与当前账号个人状态。 */
     public record Book(Long id, String name, List<String> aliasNames, String coverImageUrl, Long status,
                        LocalDate publishDate, Option bookType, Option adaptationType, List<TagVO> tags,
-                       List<Person> persons, List<Company> companies, Option region) { }
+                       List<Person> persons, List<Company> companies, Option region,
+                       BigDecimal average, long ratingCount, String myStatus, Integer myRating) { }
 
     /** 动画目录筛选项。 */
     public record AnimeFilters(List<Option> broadcastTypes, List<Option> adaptationTypes, List<Option> statuses,

@@ -52,4 +52,14 @@ public class AccountCollectionController {
         return Result.success(service.saveRating(CollectionRequests.userId(principal),
                 CollectionRequests.target(body), CollectionRequests.rating(body)));
     }
+
+    /** 一次保存状态和评分；两者都 null 取消收藏，状态为 null 而评分非空拒绝。 */
+    @PostMapping("/save")
+    public Result<WebCollectionVO> save(Principal principal,
+                                        @RequestBody(required = false) JsonNode json) {
+        JsonNode body = CollectionRequests.body(json);
+        return Result.success(service.save(CollectionRequests.userId(principal),
+                CollectionRequests.target(body), CollectionRequests.status(body),
+                CollectionRequests.rating(body)));
+    }
 }

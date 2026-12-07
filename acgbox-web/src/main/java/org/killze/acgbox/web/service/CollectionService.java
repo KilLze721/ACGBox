@@ -9,27 +9,32 @@ import org.killze.acgbox.web.mapper.UserCollectionMapper.CollectionRow;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.RatingSummaryRow;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 公开站本人收藏、个人评分与社区评分聚合。
  *
- * 收藏按账号、作品类型和作品 ID 唯一定位；状态和评分分别写入，
- * 取消收藏时删除整条记录，社区评分只从 user_collection 的有效评分计算。
+ * 收藏按账号、作品类型和作品 ID 唯一定位；状态和评分可以一次保存，
+ * 取消收藏时删除整条记录。只有评分实际变化并在事务提交后才失效社区评分缓存。
  */
 @Service
 public class CollectionService {
 
     private final PublicCatalogMapper catalogMapper;
     private final UserCollectionMapper collectionMapper;
+    private final RatingCacheService ratingCache;
 
-    public CollectionService(PublicCatalogMapper catalogMapper, UserCollectionMapper collectionMapper) {
+    public CollectionService(PublicCatalogMapper catalogMapper, UserCollectionMapper collectionMapper,
+                             RatingCacheService ratingCache) {
         this.catalogMapper = catalogMapper;
         this.collectionMapper = collectionMapper;
+        this.ratingCache = ratingCache;
     }
 
     /** 未收藏时返回 status、rating 均为 null。 */
@@ -45,8 +50,10 @@ public class CollectionService {
     @Transactional(rollbackFor = Exception.class)
     public WebCollectionVO saveStatus(Long userId, CatalogTarget target, String status) {
         requireVisible(target);
+        CollectionRow before = collectionMapper.select(userId, target.type(), target.id());
         if (status == null) {
             collectionMapper.delete(userId, target.type(), target.id());
+            invalidateAfterCommit(target, before == null ? null : before.rating(), null);
             return new WebCollectionVO(null, null);
         }
         collectionMapper.upsertStatus(userId, target.type(), target.id(), status);
@@ -60,24 +67,63 @@ public class CollectionService {
     @Transactional(rollbackFor = Exception.class)
     public WebCollectionVO saveRating(Long userId, CatalogTarget target, Integer rating) {
         requireVisible(target);
+        CollectionRow before = collectionMapper.select(userId, target.type(), target.id());
         if (collectionMapper.updateRating(userId, target.type(), target.id(), rating) == 0) {
             throw new BusinessException("请先收藏作品后再评分");
         }
+        invalidateAfterCommit(target, before == null ? null : before.rating(), rating);
         return view(collectionMapper.select(userId, target.type(), target.id()));
     }
 
-    /** 社区评分由 PostgreSQL 直接聚合 1 到 10 的有效评分，没有评分时均分为 null。 */
+    /**
+     * 一次保存状态和评分：两者都 null 取消收藏；状态非空而评分为 null 表示收藏但不打分
+     * （已有评分会被清空）；状态为 null 而评分非空拒绝。写入与缓存失效在同一事务边界内安排。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public WebCollectionVO save(Long userId, CatalogTarget target, String status, Integer rating) {
+        requireVisible(target);
+        if (status == null && rating != null) {
+            throw new BusinessException("取消收藏时不能提交评分");
+        }
+        CollectionRow before = collectionMapper.select(userId, target.type(), target.id());
+        Integer beforeRating = before == null ? null : before.rating();
+        if (status == null) {
+            collectionMapper.delete(userId, target.type(), target.id());
+            invalidateAfterCommit(target, beforeRating, null);
+            return new WebCollectionVO(null, null);
+        }
+        collectionMapper.save(userId, target.type(), target.id(), status, rating);
+        invalidateAfterCommit(target, beforeRating, rating);
+        return new WebCollectionVO(status, rating);
+    }
+
+    /** 社区评分优先读取缓存，缓存缺失或故障时回退 PostgreSQL；零评分也缓存空聚合。 */
     public WebRatingSummaryVO ratingSummary(CatalogTarget target) {
         requireVisible(target);
-        RatingSummaryRow row = collectionMapper.selectRatingSummary(target.type(), target.id());
-        if (row == null || row.ratingCount() == 0) {
-            return new WebRatingSummaryVO(null, 0, Collections.nCopies(10, 0L));
-        }
+        RatingSummaryRow row = ratingCache.summary(target.type(), target.id());
         List<Long> distribution = List.of(row.score1(), row.score2(), row.score3(), row.score4(),
                 row.score5(), row.score6(), row.score7(), row.score8(), row.score9(), row.score10());
         BigDecimal average = row.averageRating() == null ? null
                 : row.averageRating().setScale(1, RoundingMode.HALF_UP);
         return new WebRatingSummaryVO(average, row.ratingCount(), distribution);
+    }
+
+    /** 只有评分真的变化才失效缓存，并在事务成功提交后执行；纯状态变更不触发。 */
+    private void invalidateAfterCommit(CatalogTarget target, Integer beforeRating, Integer afterRating) {
+        if (Objects.equals(beforeRating, afterRating)) {
+            return;
+        }
+        Runnable invalidation = () -> ratingCache.invalidate(target.type(), target.id());
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    invalidation.run();
+                }
+            });
+        } else {
+            invalidation.run();
+        }
     }
 
     /** 收藏和评分只允许作用于公开作品；隐藏与不存在使用同一提示。 */

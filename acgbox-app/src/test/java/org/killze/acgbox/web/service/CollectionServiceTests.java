@@ -36,12 +36,14 @@ class CollectionServiceTests {
     private CollectionService service;
     private PublicCatalogMapper catalogMapper;
     private UserCollectionMapper collectionMapper;
+    private RatingCacheService ratingCache;
 
     @BeforeEach
     void setUp() {
         catalogMapper = mock(PublicCatalogMapper.class);
         collectionMapper = mock(UserCollectionMapper.class);
-        service = new CollectionService(catalogMapper, collectionMapper);
+        ratingCache = mock(RatingCacheService.class);
+        service = new CollectionService(catalogMapper, collectionMapper, ratingCache);
         when(catalogMapper.selectVisibleWorkId(true, 7)).thenReturn(7L);
     }
 
@@ -80,36 +82,63 @@ class CollectionServiceTests {
 
     @Test
     void shouldDeleteCollectionAndRatingWhenStatusIsNull() {
+        when(collectionMapper.select(1L, "ANIME", 7)).thenReturn(new CollectionRow("DONE", 8));
+
         WebCollectionVO view = service.saveStatus(1L, ANIME_7, null);
 
         assertNull(view.status());
         assertNull(view.rating());
         verify(collectionMapper).delete(1L, "ANIME", 7);
         verify(collectionMapper, never()).upsertStatus(anyLong(), anyString(), anyLong(), anyString());
-        verify(collectionMapper, never()).select(anyLong(), anyString(), anyLong());
+        verify(ratingCache).invalidate("ANIME", 7);
+    }
+
+    @Test
+    void shouldNotInvalidateWhenDeletingCollectionWithoutRating() {
+        when(collectionMapper.select(1L, "ANIME", 7)).thenReturn(new CollectionRow("WANT", null));
+
+        service.saveStatus(1L, ANIME_7, null);
+
+        verify(collectionMapper).delete(1L, "ANIME", 7);
+        verify(ratingCache, never()).invalidate(anyString(), anyLong());
     }
 
     @Test
     void shouldUpdateExistingRatingWithoutCreatingCollection() {
+        when(collectionMapper.select(1L, "ANIME", 7))
+                .thenReturn(new CollectionRow("DONE", 8), new CollectionRow("DONE", 9));
         when(collectionMapper.updateRating(1L, "ANIME", 7, 9)).thenReturn(1);
-        when(collectionMapper.select(1L, "ANIME", 7)).thenReturn(new CollectionRow("DONE", 9));
 
         WebCollectionVO view = service.saveRating(1L, ANIME_7, 9);
 
         assertEquals("DONE", view.status());
         assertEquals(9, view.rating());
         verify(collectionMapper, never()).upsertStatus(anyLong(), anyString(), anyLong(), anyString());
+        verify(ratingCache).invalidate("ANIME", 7);
     }
 
     @Test
     void shouldClearRatingAndKeepCollection() {
+        when(collectionMapper.select(1L, "ANIME", 7))
+                .thenReturn(new CollectionRow("DONE", 8), new CollectionRow("WANT", null));
         when(collectionMapper.updateRating(1L, "ANIME", 7, null)).thenReturn(1);
-        when(collectionMapper.select(1L, "ANIME", 7)).thenReturn(new CollectionRow("WANT", null));
 
         WebCollectionVO view = service.saveRating(1L, ANIME_7, null);
 
         assertEquals("WANT", view.status());
         assertNull(view.rating());
+        verify(ratingCache).invalidate("ANIME", 7);
+    }
+
+    @Test
+    void shouldNotInvalidateWhenRatingIsUnchanged() {
+        when(collectionMapper.select(1L, "ANIME", 7))
+                .thenReturn(new CollectionRow("DONE", 8), new CollectionRow("DONE", 8));
+        when(collectionMapper.updateRating(1L, "ANIME", 7, 8)).thenReturn(1);
+
+        service.saveRating(1L, ANIME_7, 8);
+
+        verify(ratingCache, never()).invalidate(anyString(), anyLong());
     }
 
     @Test
@@ -120,8 +149,56 @@ class CollectionServiceTests {
                 () -> service.saveRating(1L, ANIME_7, 9));
 
         assertEquals("请先收藏作品后再评分", exception.getMessage());
-        verify(collectionMapper, never()).select(anyLong(), anyString(), anyLong());
+        verify(collectionMapper).select(1L, "ANIME", 7);
         verify(collectionMapper, never()).upsertStatus(anyLong(), anyString(), anyLong(), anyString());
+        verify(ratingCache, never()).invalidate(anyString(), anyLong());
+    }
+
+    @Test
+    void shouldSaveStatusAndRatingInOneWrite() {
+        when(collectionMapper.select(1L, "ANIME", 7))
+                .thenReturn(new CollectionRow("WANT", 5), new CollectionRow("DONE", 8));
+
+        WebCollectionVO view = service.save(1L, ANIME_7, "DONE", 8);
+
+        assertEquals("DONE", view.status());
+        assertEquals(8, view.rating());
+        verify(collectionMapper).save(1L, "ANIME", 7, "DONE", 8);
+        verify(collectionMapper, never()).upsertStatus(anyLong(), anyString(), anyLong(), anyString());
+        verify(ratingCache).invalidate("ANIME", 7);
+    }
+
+    @Test
+    void shouldClearRatingWhenSavingStatusWithoutRating() {
+        when(collectionMapper.select(1L, "ANIME", 7)).thenReturn(new CollectionRow("DONE", 8));
+
+        WebCollectionVO view = service.save(1L, ANIME_7, "DONE", null);
+
+        assertEquals("DONE", view.status());
+        assertNull(view.rating());
+        verify(collectionMapper).save(1L, "ANIME", 7, "DONE", null);
+        verify(ratingCache).invalidate("ANIME", 7);
+    }
+
+    @Test
+    void shouldCancelOnlyWhenBothStatusAndRatingAreNull() {
+        when(collectionMapper.select(1L, "ANIME", 7)).thenReturn(new CollectionRow("DONE", 8));
+
+        WebCollectionVO view = service.save(1L, ANIME_7, null, null);
+
+        assertNull(view.status());
+        assertNull(view.rating());
+        verify(collectionMapper).delete(1L, "ANIME", 7);
+        verify(ratingCache).invalidate("ANIME", 7);
+    }
+
+    @Test
+    void shouldRejectRatingWithoutStatusInSave() {
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.save(1L, ANIME_7, null, 8));
+
+        assertEquals("取消收藏时不能提交评分", exception.getMessage());
+        verifyNoInteractions(collectionMapper, ratingCache);
     }
 
     @Test
@@ -137,12 +214,12 @@ class CollectionServiceTests {
                 assertThrows(BusinessException.class, () -> service.saveRating(1L, missing, 8)).getMessage());
         assertEquals("作品不存在或未公开",
                 assertThrows(BusinessException.class, () -> service.ratingSummary(missing)).getMessage());
-        verifyNoInteractions(collectionMapper);
+        verifyNoInteractions(collectionMapper, ratingCache);
     }
 
     @Test
     void shouldReturnEmptySummaryWithoutRatings() {
-        when(collectionMapper.selectRatingSummary("ANIME", 7))
+        when(ratingCache.summary("ANIME", 7))
                 .thenReturn(new RatingSummaryRow(0, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 
         WebRatingSummaryVO summary = service.ratingSummary(ANIME_7);
@@ -151,11 +228,12 @@ class CollectionServiceTests {
         assertEquals(0, summary.count());
         assertEquals(10, summary.distribution().size());
         assertTrue(summary.distribution().stream().allMatch(count -> count == 0L));
+        verify(ratingCache).summary("ANIME", 7);
     }
 
     @Test
     void shouldReturnAggregatedAverageAndDistribution() {
-        when(collectionMapper.selectRatingSummary("ANIME", 7))
+        when(ratingCache.summary("ANIME", 7))
                 .thenReturn(new RatingSummaryRow(3, new BigDecimal("8.3"),
                         0, 0, 0, 0, 0, 0, 0, 2, 1, 0));
 

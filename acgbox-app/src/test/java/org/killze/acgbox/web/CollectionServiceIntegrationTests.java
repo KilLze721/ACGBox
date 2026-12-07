@@ -15,10 +15,12 @@ import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.UserCollectionMapper;
 import org.killze.acgbox.web.service.CatalogTarget;
 import org.killze.acgbox.web.service.CollectionService;
+import org.killze.acgbox.web.service.RatingCacheService;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -34,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 收藏、评分和社区聚合的真实 PostgreSQL 集成测试。
@@ -97,8 +101,11 @@ class CollectionServiceIntegrationTests {
                     configuration.getSqlFragments()).parse();
         }
         var session = new SqlSessionTemplate(new SqlSessionFactoryBuilder().build(configuration));
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.opsForValue()).thenReturn(mock(org.springframework.data.redis.core.ValueOperations.class));
         service = new CollectionService(session.getMapper(PublicCatalogMapper.class),
-                session.getMapper(UserCollectionMapper.class));
+                session.getMapper(UserCollectionMapper.class), new RatingCacheService(
+                        session.getMapper(UserCollectionMapper.class), redis));
     }
 
     @Test

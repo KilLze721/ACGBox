@@ -73,6 +73,7 @@ class WebCollectionControllerTests {
     private static final String COLLECTION = "/web/account/collection";
     private static final String STATUS_PATH = COLLECTION + "/status";
     private static final String RATING_PATH = COLLECTION + "/rating";
+    private static final String SAVE_PATH = COLLECTION + "/save";
     private static final String SUMMARY = "/web/catalog/rating-summary";
     private static final CatalogTarget ANIME_7 = CatalogTarget.of("ANIME", 7);
 
@@ -108,6 +109,9 @@ class WebCollectionControllerTests {
                 .andExpect(status().isUnauthorized());
         mockMvc.perform(post(RATING_PATH).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"targetType\":\"ANIME\",\"targetId\":7,\"rating\":8}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post(SAVE_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"ANIME\",\"targetId\":7,\"status\":\"WANT\",\"rating\":null}"))
                 .andExpect(status().isUnauthorized());
 
         String management = createToken("ADMIN", "1", 0L, "acgbox-admin");
@@ -187,6 +191,60 @@ class WebCollectionControllerTests {
 
         verify(collectionService).saveRating(1L, ANIME_7, 9);
         verify(collectionService).saveRating(1L, ANIME_7, null);
+    }
+
+    @Test
+    void shouldSaveStatusAndRatingTogether() throws Exception {
+        when(collectionService.save(1L, ANIME_7, "DONE", 8))
+                .thenReturn(new WebCollectionVO("DONE", 8));
+        when(collectionService.save(1L, ANIME_7, null, null))
+                .thenReturn(new WebCollectionVO(null, null));
+
+        mockMvc.perform(post(SAVE_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken())
+                        .content("{\"targetType\":\"ANIME\",\"targetId\":7,\"status\":\"DONE\",\"rating\":8}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DONE"))
+                .andExpect(jsonPath("$.data.rating").value(8));
+        mockMvc.perform(post(SAVE_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken())
+                        .content("{\"targetType\":\"ANIME\",\"targetId\":7,\"status\":null,\"rating\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value(nullValue()))
+                .andExpect(jsonPath("$.data.rating").value(nullValue()));
+
+        verify(collectionService).save(1L, ANIME_7, "DONE", 8);
+        verify(collectionService).save(1L, ANIME_7, null, null);
+    }
+
+    @Test
+    void shouldExposeRatingWithoutStatusRejection() throws Exception {
+        when(collectionService.save(1L, ANIME_7, null, 8))
+                .thenThrow(new BusinessException("取消收藏时不能提交评分"));
+
+        mockMvc.perform(post(SAVE_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken())
+                        .content("{\"targetType\":\"ANIME\",\"targetId\":7,\"status\":null,\"rating\":8}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("取消收藏时不能提交评分"));
+
+        verify(collectionService).save(1L, ANIME_7, null, 8);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"targetType\":\"ANIME\",\"targetId\":7}",
+            "{\"targetType\":\"ANIME\",\"targetId\":7,\"status\":\"DONE\"}",
+            "{\"targetType\":\"ANIME\",\"targetId\":7,\"rating\":8}"
+    })
+    void shouldRejectSaveWithoutBothFields(String body) throws Exception {
+        mockMvc.perform(post(SAVE_PATH).contentType(MediaType.APPLICATION_JSON)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken()).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500));
+
+        verifyNoInteractions(collectionService);
     }
 
     @ParameterizedTest

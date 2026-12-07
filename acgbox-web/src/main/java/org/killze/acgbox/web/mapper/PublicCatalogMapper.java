@@ -12,10 +12,11 @@ import java.util.List;
 
 /** 公开目录分页和关系摘要，表名只由固定的动画或书籍分支决定。 */
 public interface PublicCatalogMapper {
-    /** 仅查询公开作品，分页及计数使用同一份条件。 */
+    /** 仅查询公开作品，分页及计数使用同一份条件；个人收藏筛选复用同一个账号 ID。 */
     Page<WorkRow> selectPage(Page<WorkRow> page, @Param("anime") boolean anime,
                              @Param("filter") PublicCatalogPageDTO filter, @Param("pattern") String pattern,
-                             @Param("startDate") LocalDate startDate, @Param("endDate") LocalDate endDate);
+                             @Param("startDate") LocalDate startDate, @Param("endDate") LocalDate endDate,
+                             @Param("userId") Long userId);
 
     /** 公开作品的年份集合，null 用于表示存在未知日期。 */
     List<Integer> selectYears(@Param("anime") boolean anime);

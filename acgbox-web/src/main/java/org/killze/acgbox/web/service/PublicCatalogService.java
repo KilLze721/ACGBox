@@ -30,15 +30,20 @@ import org.killze.acgbox.vo.web.PublicCatalogVO.RelatedWork;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper.RelationRow;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper.WorkRow;
+import org.killze.acgbox.web.mapper.UserCollectionMapper;
+import org.killze.acgbox.web.mapper.UserCollectionMapper.PageStateRow;
+import org.killze.acgbox.web.mapper.UserCollectionMapper.RatingSummaryRow;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.LocalDate;
 import java.time.Year;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
@@ -61,10 +66,13 @@ public class PublicCatalogService {
     private final AdaptationTypeService adaptationTypeService;
     private final BroadcastTypeService broadcastTypeService;
     private final BookTypeService bookTypeService;
+    private final UserCollectionMapper collectionMapper;
+    private final RatingCacheService ratingCache;
 
     public PublicCatalogService(PublicCatalogMapper catalogMapper, AliasMapper aliasMapper, TagRelationMapper tagRelationMapper,
                                 TagMapper tagMapper, AdaptationTypeService adaptationTypeService,
-                                BroadcastTypeService broadcastTypeService, BookTypeService bookTypeService) {
+                                BroadcastTypeService broadcastTypeService, BookTypeService bookTypeService,
+                                UserCollectionMapper collectionMapper, RatingCacheService ratingCache) {
         this.catalogMapper = catalogMapper;
         this.aliasMapper = aliasMapper;
         this.tagRelationMapper = tagRelationMapper;
@@ -72,20 +80,34 @@ public class PublicCatalogService {
         this.adaptationTypeService = adaptationTypeService;
         this.broadcastTypeService = broadcastTypeService;
         this.bookTypeService = bookTypeService;
+        this.collectionMapper = collectionMapper;
+        this.ratingCache = ratingCache;
     }
 
-    /** 动画使用开播日期和放送类型，不返回管理字段。 */
+    /** 游客动画目录，收藏筛选只允许 ALL。 */
     public PageVO<Anime> pageAnime(PublicCatalogPageDTO dto) {
-        return page(dto, true, (w, r) -> new Anime(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(), w.workDate(),
-                option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(),
-                r.companies(), option(w.regionId(), w.regionName())));
+        return pageAnime(dto, null);
     }
 
-    /** 书籍使用发表日期和书籍类型，不返回管理字段。 */
-    public PageVO<Book> pageBook(PublicCatalogPageDTO dto) {
-        return page(dto, false, (w, r) -> new Book(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(), w.workDate(),
+    /** 登录动画目录，额外返回当前账号收藏状态和个人评分。 */
+    public PageVO<Anime> pageAnime(PublicCatalogPageDTO dto, Long userId) {
+        return page(dto, true, userId, (w, r) -> new Anime(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(), w.workDate(),
                 option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(),
-                r.companies(), option(w.regionId(), w.regionName())));
+                r.companies(), option(w.regionId(), w.regionName()), average(r), ratingCount(r),
+                stateStatus(r), stateRating(r)));
+    }
+
+    /** 游客书籍目录，收藏筛选只允许 ALL。 */
+    public PageVO<Book> pageBook(PublicCatalogPageDTO dto) {
+        return pageBook(dto, null);
+    }
+
+    /** 登录书籍目录，额外返回当前账号收藏状态和个人评分。 */
+    public PageVO<Book> pageBook(PublicCatalogPageDTO dto, Long userId) {
+        return page(dto, false, userId, (w, r) -> new Book(w.id(), w.name(), r.aliases(), w.coverImageUrl(), w.status(), w.workDate(),
+                option(w.typeId(), w.typeName()), option(w.adaptationTypeId(), w.adaptationTypeName()), r.tags(), r.persons(),
+                r.companies(), option(w.regionId(), w.regionName()), average(r), ratingCount(r),
+                stateStatus(r), stateRating(r)));
     }
 
     /** 读取单部公开动画，并使用与目录相同的关联展示规则。 */
@@ -159,21 +181,46 @@ public class PublicCatalogService {
                 catalogMapper.selectFilterRegions(false));
     }
 
-    /** 先在数据库筛选、计数和分页，再按类型批量查询当前页的摘要。 */
-    private <T> PageVO<T> page(PublicCatalogPageDTO dto, boolean anime, BiFunction<WorkRow, Relations, T> view) {
+    /** 先在数据库筛选、计数和分页，再按类型批量查询当前页的摘要、社区评分和个人状态。 */
+    private <T> PageVO<T> page(PublicCatalogPageDTO dto, boolean anime, Long userId,
+                               BiFunction<WorkRow, Relations, T> view) {
         Year year = validate(dto, anime);
+        String filter = validateCollectionFilter(dto.getCollectionFilter());
+        if (!"ALL".equals(filter) && userId == null) {
+            throw new BusinessException("请先登录后使用收藏筛选");
+        }
+        dto.setCollectionFilter(filter);
         String keyword = dto.getKeyword() == null ? "" : dto.getKeyword().strip();
         String pattern = keyword.isEmpty() ? null : "%" + keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
         var page = catalogMapper.selectPage(new Page<>(dto.getPageNum(), dto.getPageSize()), anime, dto, pattern,
-                year == null ? null : year.atDay(1), year == null ? null : year.atMonth(12).atEndOfMonth());
-        List<T> rows = page.getRecords().isEmpty() ? List.of()
-                : buildRows(page.getRecords(), anime ? "ANIME" : "BOOK", view);
+                year == null ? null : year.atDay(1), year == null ? null : year.atMonth(12).atEndOfMonth(), userId);
+        List<T> rows;
+        if (page.getRecords().isEmpty()) {
+            rows = List.of();
+        } else {
+            String type = anime ? "ANIME" : "BOOK";
+            List<Long> ids = page.getRecords().stream().map(WorkRow::id).toList();
+            Map<Long, RatingView> ratings = ratingCache.summaries(type, ids).entrySet().stream()
+                    .collect(Collectors.toMap(Map.Entry::getKey,
+                            entry -> new RatingView(entry.getValue().averageRating(), entry.getValue().ratingCount())));
+            Map<Long, PageState> states = userId == null ? Map.of()
+                    : collectionMapper.selectPageStates(userId, type, ids).stream()
+                    .collect(Collectors.toMap(PageStateRow::targetId,
+                            row -> new PageState(row.status(), row.rating())));
+            rows = buildRows(page.getRecords(), type, view, ratings, states);
+        }
         return PageVO.<T>builder().pageNum(page.getCurrent()).pageSize(page.getSize()).total(page.getTotal())
                 .pages(page.getPages()).rows(rows).build();
     }
 
     /** 多条关系只按当前页作品 ID 查询，不逐部读取详情。 */
     private <T> List<T> buildRows(List<WorkRow> works, String type, BiFunction<WorkRow, Relations, T> view) {
+        return buildRows(works, type, view, Map.of(), Map.of());
+    }
+
+    /** 目录页额外合并批量评分和本人状态；详情调用上面的重载，保持原有展示字段。 */
+    private <T> List<T> buildRows(List<WorkRow> works, String type, BiFunction<WorkRow, Relations, T> view,
+                                  Map<Long, RatingView> ratings, Map<Long, PageState> states) {
         var ids = works.stream().map(WorkRow::id).toList();
         var aliases = aliasMapper.selectList(new LambdaQueryWrapper<Alias>().eq(Alias::getTargetType, type)
                 .in(Alias::getTargetId, ids).orderByAsc(Alias::getSortOrder).orderByAsc(Alias::getId)).stream()
@@ -191,7 +238,8 @@ public class PublicCatalogService {
                 Collectors.mapping(rel -> tags.get(rel.getTagId()), Collectors.toList())));
         return works.stream().map(w -> view.apply(w, new Relations(aliases.getOrDefault(w.id(), List.of()),
                 CatalogNameInitialPage.tagViews(tagsByWork.getOrDefault(w.id(), List.of()).stream().filter(Objects::nonNull)),
-                persons.getOrDefault(w.id(), List.of()), companies.getOrDefault(w.id(), List.of())))).toList();
+                persons.getOrDefault(w.id(), List.of()), companies.getOrDefault(w.id(), List.of()),
+                ratings.get(w.id()), states.get(w.id())))).toList();
     }
 
     /** 校验分页和字典 ID，解析年份并为排序与多标签补齐默认语义。 */
@@ -239,6 +287,40 @@ public class PublicCatalogService {
         return id == null ? null : new Option(id, name);
     }
 
+    /** 收藏筛选取值固定；省略或空白按 ALL 处理。 */
+    private String validateCollectionFilter(String value) {
+        if (value == null || value.isBlank()) {
+            return "ALL";
+        }
+        if (!Set.of("ALL", "COLLECTED", "UNCOLLECTED").contains(value)) {
+            throw new BusinessException("collectionFilter 必须为 ALL、COLLECTED 或 UNCOLLECTED");
+        }
+        return value;
+    }
+
+    private BigDecimal average(Relations relations) {
+        return relations.rating() == null ? null : relations.rating().average();
+    }
+
+    private long ratingCount(Relations relations) {
+        return relations.rating() == null ? 0L : relations.rating().count();
+    }
+
+    private String stateStatus(Relations relations) {
+        return relations.state() == null ? null : relations.state().status();
+    }
+
+    private Integer stateRating(Relations relations) {
+        return relations.state() == null ? null : relations.state().rating();
+    }
+
     /** 一部作品的展示关联，不带内部排序和后台字段。 */
-    private record Relations(List<String> aliases, List<TagVO> tags, List<Person> persons, List<Company> companies) { }
+    private record Relations(List<String> aliases, List<TagVO> tags, List<Person> persons,
+                             List<Company> companies, RatingView rating, PageState state) { }
+
+    /** 当前页社区评分摘要。 */
+    private record RatingView(BigDecimal average, long count) { }
+
+    /** 当前页本人收藏状态和个人评分。 */
+    private record PageState(String status, Integer rating) { }
 }

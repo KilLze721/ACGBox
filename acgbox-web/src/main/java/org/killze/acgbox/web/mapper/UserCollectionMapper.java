@@ -9,6 +9,7 @@ import org.killze.acgbox.web.mapper.UserCollectionMapper.CollectionRow;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.RatingSummaryRow;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 本人收藏与评分的读写，以及社区评分的只读聚合。
@@ -36,6 +37,32 @@ public interface UserCollectionMapper {
             """)
     int upsertStatus(@Param("userId") Long userId, @Param("targetType") String targetType,
                      @Param("targetId") long targetId, @Param("status") String status);
+
+    /** 一次保存状态和评分；rating 为 null 会显式清空已有评分。 */
+    @Insert("""
+            INSERT INTO user_collection (user_id, target_type, target_id, status, rating)
+            VALUES (#{userId}, #{targetType}, #{targetId}, #{status}, #{rating,jdbcType=SMALLINT})
+            ON CONFLICT (user_id, target_type, target_id) DO UPDATE SET
+                status = EXCLUDED.status,
+                rating = EXCLUDED.rating,
+                updated_at = statement_timestamp()
+            """)
+    int save(@Param("userId") Long userId, @Param("targetType") String targetType,
+             @Param("targetId") long targetId, @Param("status") String status,
+             @Param("rating") Integer rating);
+
+    /** 按当前页作品 ID 一次读取本人状态和评分，避免逐条查询。 */
+    @Select("""
+            <script>
+            SELECT target_id, status, rating
+            FROM user_collection
+            WHERE user_id = #{userId} AND target_type = #{targetType}
+              AND target_id IN
+              <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<PageStateRow> selectPageStates(@Param("userId") Long userId, @Param("targetType") String targetType,
+                                        @Param("ids") List<Long> ids);
 
     /** 取消收藏时连同个人评分一起删除。 */
     @Delete("""
@@ -74,11 +101,46 @@ public interface UserCollectionMapper {
     RatingSummaryRow selectRatingSummary(@Param("targetType") String targetType,
                                          @Param("targetId") long targetId);
 
+    /** 按当前页作品 ID 一次聚合社区评分，供列表批量回填和缓存缺失项使用。 */
+    @Select("""
+            <script>
+            SELECT target_id,
+                   COUNT(*) AS rating_count,
+                   ROUND(AVG(rating)::numeric, 1) AS average_rating,
+                   COUNT(*) FILTER (WHERE rating = 1) AS score1,
+                   COUNT(*) FILTER (WHERE rating = 2) AS score2,
+                   COUNT(*) FILTER (WHERE rating = 3) AS score3,
+                   COUNT(*) FILTER (WHERE rating = 4) AS score4,
+                   COUNT(*) FILTER (WHERE rating = 5) AS score5,
+                   COUNT(*) FILTER (WHERE rating = 6) AS score6,
+                   COUNT(*) FILTER (WHERE rating = 7) AS score7,
+                   COUNT(*) FILTER (WHERE rating = 8) AS score8,
+                   COUNT(*) FILTER (WHERE rating = 9) AS score9,
+                   COUNT(*) FILTER (WHERE rating = 10) AS score10
+            FROM user_collection
+            WHERE target_type = #{targetType}
+              AND target_id IN
+              <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+              AND rating IS NOT NULL
+            GROUP BY target_id
+            </script>
+            """)
+    List<TargetRatingRow> selectRatingSummaries(@Param("targetType") String targetType,
+                                                @Param("ids") List<Long> ids);
+
     /** 单条收藏的读取投影。 */
     record CollectionRow(String status, Integer rating) { }
+
+    /** 当前页本人状态的批量投影。 */
+    record PageStateRow(Long targetId, String status, Integer rating) { }
 
     /** 社区评分聚合投影，各分值计数顺序与接口分布一致。 */
     record RatingSummaryRow(long ratingCount, BigDecimal averageRating,
                             long score1, long score2, long score3, long score4, long score5,
                             long score6, long score7, long score8, long score9, long score10) { }
+
+    /** 批量社区评分聚合投影，额外带作品 ID。 */
+    record TargetRatingRow(Long targetId, long ratingCount, BigDecimal averageRating,
+                           long score1, long score2, long score3, long score4, long score5,
+                           long score6, long score7, long score8, long score9, long score10) { }
 }

@@ -58,6 +58,21 @@
                  WHERE tr.target_type = <include refid="targetType"/> AND tr.target_id = w.id AND tr.tag_id IN
                  <foreach collection="filter.tagIds" item="id" open="(" separator="," close=")">#{id}</foreach>) = #{tagCount}
         </if>
+        <!-- 收藏筛选只影响当前账号，在分页与计数前执行，不读取社区评分或个人评分。 -->
+        <if test="userId != null and filter.collectionFilter != null and filter.collectionFilter != 'ALL'">
+            <choose>
+                <when test="filter.collectionFilter == 'COLLECTED'">
+                    AND EXISTS (SELECT 1 FROM user_collection uc
+                        WHERE uc.user_id = #{userId} AND uc.target_type = <include refid="targetType"/>
+                          AND uc.target_id = w.id)
+                </when>
+                <otherwise>
+                    AND NOT EXISTS (SELECT 1 FROM user_collection uc
+                        WHERE uc.user_id = #{userId} AND uc.target_type = <include refid="targetType"/>
+                          AND uc.target_id = w.id)
+                </otherwise>
+            </choose>
+        </if>
         <!-- 公开排序不联表读取个人评分；同值使用 ID 稳定分页。 -->
         ORDER BY
         <choose>

@@ -27,12 +27,15 @@
 | tagIds | 整数数组 | 重复参数形式；重复 ID 去重，作品须同时匹配所有标签 |
 | sortBy | 字符串 | `DATE`（默认）或 `NAME` |
 | sortDirection | 字符串 | `DESC`（默认）或 `ASC` |
+| collectionFilter | 字符串 | 可省略，默认 `ALL`；`COLLECTED` 只看本人已收藏，`UNCOLLECTED` 只看本人未收藏 |
 
 筛选条件取交集。日期排序用开播或发表日期，空日期在两个方向均置尾；名称按忽略大小写后的名称以数据库 C 排序规则比较。同值按作品 ID 降序，不按个人评分排序。无匹配时总数、总页数为 0，`rows: []`；超页保留总数和总页数，`rows: []`。无效参数沿用 Result 错误结构。
 
+`collectionFilter` 在分页和总数统计前执行，并复用同一套搜索、排序、公开性、标签和地区条件。游客只可使用省略或 `ALL`；`COLLECTED`、`UNCOLLECTED` 必须携带公开站 JWT，否则返回 HTTP 401。登录后的目录请求应携带公开站令牌，响应中的个人字段只属于该令牌账号，跨账号不会串数据。含个人字段的响应带 `Cache-Control: no-store`，并且响应按 `Authorization` 变化。
+
 ```http
 GET /web/anime/page?pageNum=1&pageSize=20&year=2024&regionId=1&tagIds=1&tagIds=2&sortBy=DATE&sortDirection=DESC
-GET /web/book/page?keyword=灯塔&bookTypeId=1&regionId=1&year=UNKNOWN&sortBy=NAME&sortDirection=ASC
+GET /web/book/page?keyword=灯塔&bookTypeId=1&regionId=1&year=UNKNOWN&sortBy=NAME&sortDirection=ASC&collectionFilter=COLLECTED
 ```
 
 ```json
@@ -48,13 +51,19 @@ GET /web/book/page?keyword=灯塔&bookTypeId=1&regionId=1&year=UNKNOWN&sortBy=NA
       "region": {"id": 1, "name": "日本"},
       "tags": [{"id": 1, "name": "奇幻"}, {"id": 2, "name": "治愈"}],
       "persons": [{"personId": 8, "personName": "示例人物", "role": "监督"}],
-      "companies": [{"companyId": 9, "companyName": "示例公司", "role": "制作"}]
+      "companies": [{"companyId": 9, "companyName": "示例公司", "role": "制作"}],
+      "average": 8.3, "ratingCount": 3, "myStatus": "DONE", "myRating": 8
     }]
   }
 }
 ```
 
-书籍行使用 `publishDate`、`bookType`，不返回 `airDate`、`broadcastType`；其他字段相同。日期为 `yyyy-MM-dd` 或 null。缺封面、缺字典资料（包括地区）时对应字段为 null，公司的职责也可为 null。别名、标签、人员、公司没有条目时为数组 `[]`。不返回个人评分、后台时间戳或可见性记录。
+书籍行使用 `publishDate`、`bookType`，不返回 `airDate`、`broadcastType`；其他字段相同。日期为 `yyyy-MM-dd` 或 null。缺封面、缺字典资料（包括地区）时对应字段为 null，公司的职责也可为 null。别名、标签、人员、公司没有条目时为数组 `[]`。不返回个人评分以外的后台时间戳或可见性记录。上例为登录账号请求；游客响应结构相同，但 `myStatus`、`myRating` 为 null。
+
+- `average` 是社区评分平均分，保留一位小数；没有有效评分时为 null。`ratingCount` 是参与评分的账号数，没有评分时为 0。
+- `myStatus` 沿用 `WANT`、`DOING`、`DONE`、`ON_HOLD`、`DROPPED`，未收藏时为 null；`myRating` 为当前账号 1～10 的整数评分，未评分时为 null。游客后两项均为 null，但 `average` 和 `ratingCount` 仍返回。
+- 社区评分与详情页 `GET /web/catalog/rating-summary` 同源，均由 `user_collection` 的有效评分聚合；列表按当前页作品 ID 批量读取，不逐条查询。评分聚合使用 Redis 缓存，Redis 故障时回退 PostgreSQL，不影响目录读取。
+- 动画和书籍的相同数字 ID 分别统计收藏和社区评分，互不混用。
 
 ### 1.2 筛选项
 
@@ -260,7 +269,7 @@ POST /web/login/email-code
 - 账号被禁用或删除后，或修改资料、重置密码导致 `token_version` 变化后，已签发的公开站令牌在下一次请求时返回 HTTP 401，需要重新登录。
 - 公开站暂无单独的退出登录接口，当前也无法通过管理端退出；客户端删除本地令牌即可结束本次使用，服务端使令牌失效需账号资料变更。令牌刷新（refresh token）仍未实现。
 - 本次变更之前签发的公开站令牌使用管理端受众且只可能属于 `USER`，服务端无法单独识别来源。这类旧令牌在到期前仍按 `USER` 处理：访问管理接口返回 HTTP 403，不会获得管理权限；已有用户端会话仍可正常浏览目录和详情（这两个接口本身匿名）。删除本地令牌或等待过期即可退出。
-- 当前公开站独立认证链只匹配本人资料、本人收藏可见性、本人收藏读写、本人收藏列表的 GET 以及本人评论发布、删除的 POST、DELETE，使用 `jwt.web-audience`。游客个人主页、公开收藏列表和公开评论列表另有单独的匿名链，不解析 Bearer 令牌；其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
+- 当前公开站独立认证链只匹配本人资料、本人收藏可见性、本人收藏读写、本人收藏列表的 GET 以及本人评论发布、删除的 POST、DELETE，使用 `jwt.web-audience`；公开目录动画、书籍分页另有一条匿名链，携带公开站令牌时解析账号，无令牌按游客处理。游客个人主页、公开收藏列表和公开评论列表另有单独的匿名链，不解析 Bearer 令牌；其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
 
 ### 3.5 邮箱注册
 
@@ -442,9 +451,10 @@ POST 必须传 JSON 布尔字段 `collectionPublic`，例如 `{"collectionPublic
 | GET | `/web/account/collection` | 读取本人对一部作品的收藏状态与评分 |
 | POST | `/web/account/collection/status` | 设置、切换或取消本人收藏 |
 | POST | `/web/account/collection/rating` | 设置或清除本人评分 |
+| POST | `/web/account/collection/save` | 一次保存状态和评分，或取消收藏 |
 | GET | `/web/catalog/rating-summary` | 游客读取社区评分聚合 |
 
-三个 `/web/account/collection` 路径与本人资料相同，必须携带公开站 `Authorization: Bearer <JWT>`，只接受公开站受众；账号由令牌 `sub` 决定，不接收目标账号 ID。匿名、错误受众或会话失效返回 HTTP 401。社区评分接口匿名可读。
+两个原有写路径和新的 `/save` 都要求公开站 `Authorization: Bearer <JWT>`，只接受公开站受众；账号由令牌 `sub` 决定，不接收目标账号 ID。匿名、错误受众或会话失效返回 HTTP 401。社区评分接口匿名可读。
 
 ### 7.1 本人收藏与评分
 
@@ -454,7 +464,7 @@ GET 参数为 `targetType=ANIME|BOOK` 和 `targetId=正整数`。未收藏时两
 {"code":200,"message":"操作成功","data":{"status":null,"rating":null}}
 ```
 
-`status` 取值：`WANT`（想看/想读）、`DOING`（在看/在读）、`DONE`（看过/读过）、`ON_HOLD`（搁置）、`DROPPED`（抛弃）。
+`status` 取值：`WANT`（想看）、`DOING`（在看）、`DONE`（看过）、`ON_HOLD`（搁置）、`DROPPED`（抛弃）；动画和书籍统一使用这组展示文案。
 
 ```http
 POST /web/account/collection/status
@@ -480,7 +490,22 @@ POST /web/account/collection/rating
 
 取消收藏后返回 `{"status":null,"rating":null}`。错误沿用现有业务 `Result`（HTTP 200、`code` 为 500、`message` 为可展示提示）；作品不存在、被隐藏或未公开时返回“作品不存在或未公开”。作品类型和 ID 校验与公开详情一致，动画与书籍的相同数字 ID 互相独立。
 
-### 7.2 社区评分
+### 7.2 一次保存状态与评分
+
+```http
+POST /web/account/collection/save
+
+{"targetType":"ANIME","targetId":7,"status":"DONE","rating":8}
+```
+
+- `status` 和 `rating` 字段都必须显式提供，允许 null；缺失字段报业务错误。
+- 两者都为 null 表示取消收藏，连同个人评分一起删除。
+- `status` 非空、`rating` 为 null 表示收藏但不打分；如果原记录已有评分，会明确清空该评分。
+- `status` 为 null、`rating` 非空拒绝，返回“取消收藏时不能提交评分”。
+- `status` 只接受 `WANT`、`DOING`、`DONE`、`ON_HOLD`、`DROPPED`；`rating` 只接受 1 到 10 的整数。状态和评分在同一条记录、同一事务中保存，避免两次写入之间出现中间状态。
+- 成功返回最终状态，例如 `{"code":200,"message":"操作成功","data":{"status":"DONE","rating":8}}`；取消后为 `{"status":null,"rating":null}`。
+
+### 7.3 社区评分
 
 ```http
 GET /web/catalog/rating-summary?targetType=ANIME&targetId=7
@@ -497,8 +522,9 @@ GET /web/catalog/rating-summary?targetType=ANIME&targetId=7
 - `distribution` 固定十项，依次对应 1 到 10 分，每项为非负整数。
 - 只统计公开作品下 `user_collection.rating` 的 1 到 10 有效评分，不读取管理端 `personal_rating`，也不返回任何账号或单条评分。
 - 隐藏或不存在作品返回“作品不存在或未公开”。
+- 详情与目录列表共用同一 Redis 聚合缓存，按 `ANIME`/`BOOK` 和作品 ID 隔离；缓存有效期 5 分钟，零评分也会缓存。评分变化在事务提交后失效缓存，版本 CAS 防止旧查询覆盖新值；Redis 故障时自动回退 PostgreSQL，已成功的收藏或评分不会因此回滚。
 
-### 7.3 数据库与部署
+### 7.4 数据库与部署
 
 在目标库执行 `sql/20261206_create_user_collection.sql`。脚本只依赖 `public.user_account`，可在 `20261204_create_user_profile.sql`、`20261205_add_user_collection_visibility.sql` 之后或独立执行；不会修改用户资料、收藏可见性或其他既有表，可重复执行。
 
@@ -507,6 +533,8 @@ GET /web/catalog/rating-summary?targetType=ANIME&targetId=7
 `20261207` 的转换与脚本事务同成败；若存量 `target_id` 超出 integer 范围，转换语句报错并回滚整个脚本，原数据保持不变，不会截断或删除记录，需要先人工核查超范围记录后再执行。该脚本使用 PostgreSQL 匿名代码块，请使用 psql、Navicat 等支持 `$$` 块的客户端执行。
 
 `user_collection` 以 `(user_id, target_type, target_id)` 为唯一标识；`rating` 由数据库约束在 1 到 10，状态受枚举约束，删除账号时收藏随外键级联删除。`user_profile.collection_public` 仍只负责个人收藏列表可见性，与收藏内容的读写分开。
+
+本轮目录收藏筛选、一次保存和社区评分缓存复用 `user_collection`，不新增表或数据库迁移；运行环境需具备现有 Redis 配置，Redis 故障时目录评分自动回退 PostgreSQL，收藏和评分写入仍以数据库事务结果为准。
 
 ## 8. 个人主页与收藏列表
 

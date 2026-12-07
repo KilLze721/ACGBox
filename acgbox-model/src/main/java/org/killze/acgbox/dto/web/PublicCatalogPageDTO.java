@@ -21,4 +21,6 @@ public class PublicCatalogPageDTO extends PageDTO {
     private List<Long> tagIds;
     private String sortBy;
     private String sortDirection;
+    /** 收藏筛选：ALL、COLLECTED、UNCOLLECTED；不传按 ALL。 */
+    private String collectionFilter;
 }

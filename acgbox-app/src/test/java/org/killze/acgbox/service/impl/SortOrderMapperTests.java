@@ -1514,7 +1514,9 @@ class SortOrderMapperTests {
         ReflectionTestUtils.setField(broadcastService, "broadcastTypeMapper", session.getMapper(BroadcastTypeMapper.class));
         var controller = new org.killze.acgbox.web.controller.PublicCatalogController(new org.killze.acgbox.web.service.PublicCatalogService(
                 session.getMapper(org.killze.acgbox.web.mapper.PublicCatalogMapper.class), session.getMapper(AliasMapper.class),
-                session.getMapper(TagRelationMapper.class), session.getMapper(TagMapper.class), adaptationService, broadcastService, bookTypeService()));
+                session.getMapper(TagRelationMapper.class), session.getMapper(TagMapper.class), adaptationService, broadcastService,
+                bookTypeService(), org.mockito.Mockito.mock(org.killze.acgbox.web.mapper.UserCollectionMapper.class),
+                org.mockito.Mockito.mock(org.killze.acgbox.web.service.RatingCacheService.class)));
         var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new org.killze.acgbox.exception.GlobalExceptionHandler()).build();
         String path = "/web/" + table;

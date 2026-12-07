@@ -38,6 +38,7 @@ public class SecurityConfig {
                         paths.matcher(HttpMethod.POST, "/web/account/collection/status"),
                         paths.matcher(HttpMethod.POST, "/web/account/collection/rating"),
                         paths.matcher(HttpMethod.GET, "/web/account/collections"),
+                        paths.matcher(HttpMethod.POST, "/web/account/collection/save"),
                         paths.matcher(HttpMethod.POST, "/web/account/comments"),
                         paths.matcher(HttpMethod.DELETE, "/web/account/comments/{commentId}")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
@@ -67,6 +68,27 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .formLogin(form -> form.disable())
                 .httpBasic(basic -> basic.disable());
+        return http.build();
+    }
+
+    /**
+     * 公开目录允许游客访问，但携带公开站 JWT 时解析当前账号，用于个人收藏筛选和状态字段。
+     *
+     * 无令牌按游客处理；令牌无效仍由资源服务器返回 401，不降级为游客。
+     */
+    @Bean
+    @Order(3)
+    public SecurityFilterChain webCatalogSecurityFilterChain(HttpSecurity http, UserAccountMapper userAccountMapper,
+                                                             @Qualifier("webJwtDecoder") JwtDecoder webJwtDecoder) throws Exception {
+        var paths = PathPatternRequestMatcher.withDefaults();
+        http.securityMatcher(new OrRequestMatcher(
+                        paths.matcher(HttpMethod.GET, "/web/anime/page"),
+                        paths.matcher(HttpMethod.GET, "/web/book/page")))
+                .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt.decoder(webJwtDecoder)
+                        .jwtAuthenticationConverter(accountAuthorities(userAccountMapper))));
         return http.build();
     }
 
