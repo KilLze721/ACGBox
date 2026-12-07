@@ -260,7 +260,7 @@ POST /web/login/email-code
 - 账号被禁用或删除后，或修改资料、重置密码导致 `token_version` 变化后，已签发的公开站令牌在下一次请求时返回 HTTP 401，需要重新登录。
 - 公开站暂无单独的退出登录接口，当前也无法通过管理端退出；客户端删除本地令牌即可结束本次使用，服务端使令牌失效需账号资料变更。令牌刷新（refresh token）仍未实现。
 - 本次变更之前签发的公开站令牌使用管理端受众且只可能属于 `USER`，服务端无法单独识别来源。这类旧令牌在到期前仍按 `USER` 处理：访问管理接口返回 HTTP 403，不会获得管理权限；已有用户端会话仍可正常浏览目录和详情（这两个接口本身匿名）。删除本地令牌或等待过期即可退出。
-- 当前公开站独立认证链只匹配本人资料、本人收藏可见性、本人收藏读写和本人收藏列表的 GET、POST，使用 `jwt.web-audience`。游客个人主页与公开收藏列表另有单独的匿名链，不解析 Bearer 令牌；其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
+- 当前公开站独立认证链只匹配本人资料、本人收藏可见性、本人收藏读写、本人收藏列表的 GET 以及本人评论发布、删除的 POST、DELETE，使用 `jwt.web-audience`。游客个人主页、公开收藏列表和公开评论列表另有单独的匿名链，不解析 Bearer 令牌；其余路径不会因此扩大访问权限。`jwt.web-audience` 与管理端 `jwt.audience` 相同会导致应用启动失败。
 
 ### 3.5 邮箱注册
 
@@ -575,3 +575,96 @@ GET /web/users/2/collections?targetType=BOOK&page=2
 - `rating` 为本人评分，取值 1 到 10 或 null；`createdAt` 是首次收藏时间，之后修改状态或评分不会改变它。
 - `user_profile.collection_public` 缺省或没有资料行时按私密处理；关闭公开后下一次请求立即生效。公开列表不返回本人已隐藏的作品名称、封面或数量。
 - 账号不存在或禁用时返回 `用户不存在或已被禁用`；参数非法返回对应业务错误，均沿用现有 `Result`（HTTP 200、`code` 500）。
+
+## 9. 公开作品评论
+
+评论独立于收藏和个人评分，不要求先收藏作品；游客可读，登录账号可发，作者可删除本人评论。
+
+| 方法 | 后端路径 | 认证 |
+| --- | --- | --- |
+| GET | `/web/catalog/comments` | 游客可读 |
+| POST | `/web/account/comments` | 公开站 Bearer JWT |
+| DELETE | `/web/account/comments/{commentId}` | 公开站 Bearer JWT |
+
+公开读取路径在匿名安全链中，即使请求携带本人、管理端或无效 Bearer 令牌也只返回公开内容。发布和删除只按 JWT `sub` 定位当前账号，不接受请求中的作者 ID；管理端隐藏接口见管理端接口文档。
+
+### 9.1 公开评论列表
+
+```http
+GET /web/catalog/comments?targetType=ANIME&targetId=7&page=1
+```
+
+| 参数 | 规则 |
+| --- | --- |
+| targetType | 必填；`ANIME` 或 `BOOK`，大小写敏感 |
+| targetId | 必填；作品正整数 ID，与公开详情范围一致 |
+| page | 可选；从 1 开始，省略为 1，只接受正整数 |
+
+```json
+{
+  "code": 200, "message": "操作成功",
+  "data": {
+    "rows": [{"id": "9007199254740993", "authorId": "1", "username": "box_0001",
+              "nickname": "昵称", "avatarUrl": "https://img.example.invalid/1.png",
+              "content": "第一行\n第二行", "createdAt": "2026-12-07T10:00:00"}],
+    "total": 21, "page": 1, "pageSize": 20, "totalPages": 2
+  }
+}
+```
+
+- 每页固定 20 条，按 `createdAt` 倒序；同一时间按评论 ID 降序，分页不重叠。
+- `id` 和 `authorId` 是十进制字符串，避免浏览器丢失 bigint 精度；`targetId` 仍为整数。
+- 公开行只包含 `id`、`authorId`、`username`、`nickname`、`avatarUrl`、`content`、`createdAt`，不返回邮箱、角色或其他账号信息。`username` 来自账号；`nickname`、`avatarUrl` 来自个人资料，缺失时为 null，由前端沿用现有回退。头像链接使用公开站路径 `/users/:userId`。
+- 只返回当前公开作品下未被管理员隐藏、且作者账号仍启用的评论；没有评论时 `total=0`、`totalPages=0`、`rows=[]`。
+- 成功响应带 `Cache-Control: no-store`，避免浏览器继续展示已被隐藏或删除的评论。
+- 作品不存在或已隐藏时返回业务错误“作品不存在或未公开”，不会返回其他作品的评论。动画和书籍的相同数字 ID 互相独立。
+- 列表不依赖 Redis；管理端隐藏或作者删除后，下一次刷新立即不再返回该评论，总数同步减少。
+
+### 9.2 发布评论
+
+```http
+POST /web/account/comments
+Authorization: Bearer <web-token>
+
+{"targetType":"ANIME","targetId":7,"content":"第一行\n第二行"}
+```
+
+成功返回新评论的公开行，结构同 9.1：
+
+```json
+{"code":200,"message":"操作成功","data":{"id":"9","authorId":"1","username":"box_0001","nickname":"昵称","avatarUrl":"https://img.example.invalid/1.png","content":"第一行\n第二行","createdAt":"2026-12-07T10:00:00"}}
+```
+
+- `content` 必须是字符串，去除两端空白后保留内部换行；按 Unicode 码点计数 1 到 500。空内容、非文本或超长返回业务错误。
+- 只允许对当前公开作品发布；作品隐藏、不存在或 ID 非法返回错误。发布不要求收藏或评分，也不自动创建收藏。
+- 同一账号跨作品 10 秒最多发布一次。命中限流时返回真实 **HTTP 429**，沿用现有 `WebAuthException` 约定：
+
+```json
+{"code":429,"message":"操作过于频繁，请稍后再试","data":{"retryAfterSeconds":7}}
+```
+
+同时返回 `Retry-After` 响应头（秒）。Redis 不可用时不会写入评论，返回业务错误“评论服务暂不可用，请稍后重试”；普通业务错误仍为 HTTP 200、`code=500`。
+
+### 9.3 删除本人评论
+
+```http
+DELETE /web/account/comments/9
+Authorization: Bearer <web-token>
+```
+
+```json
+{"code":200,"message":"操作成功","data":null}
+```
+
+- 删除条件同时包含评论 ID 和当前账号 ID，只有作者本人能删除；非作者或评论不存在返回“评论不存在或无权删除”。
+- 作者删除为物理删除，删除后公开列表和总数立即排除该记录，管理端也不再返回。
+- 管理员隐藏不改变作者删除能力，但被隐藏评论不会出现在公开列表。
+
+### 9.4 数据库与部署
+
+在目标库执行 `sql/20261207_create_work_comment.sql`。脚本只新增 `public.work_comment` 及其索引，依赖 `public.user_account` 已存在；不修改作品、收藏、评分、资料或其他既有表，可重复执行。
+
+- `target_type` 与整数 `target_id` 共同定位作品，动画和书籍相同数字 ID 互不影响；`author_id` 关联 `user_account.id`，删除账号时评论级联删除；评论 ID 为独立 bigint。
+- `visibility` 只取 `VISIBLE`、`HIDDEN`，管理员隐藏时保留记录；作者删除为物理删除。
+- 公开分页索引为 `(target_type, target_id, visibility, created_at DESC, id DESC)`，同时支撑作品分页和管理端可见性筛选。
+- 文本落库前已在应用层去除两端空白并校验 1 到 500 个 Unicode 码点，数据库 `char_length` 约束作为兜底。

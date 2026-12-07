@@ -7,7 +7,7 @@ ACGBox 是一个 ACG 内容后台管理系统，用于管理动画、漫画、�
 - **基础路径**：`http://localhost:8080`
 - **请求格式**：通常为 `application/json`；图片上传接口使用 `multipart/form-data`，详见第十六节。
 - **响应格式**：`application/json`
-- **认证方式**：两个密码登录接口、邮箱登录验证码发送及验证码登录接口允许匿名 POST，其余接口均需在请求头携带 JWT：`Authorization: Bearer <token>`；接口按角色授权，`ADMIN`、`EDITOR` 可访问内容接口与自身账号接口，`/admin/users/**` 和 `/admin/system/**` 仅 `ADMIN` 可访问，详见 [九、认证与鉴权](#九认证与鉴权)
+- **认证方式**：两个密码登录接口、邮箱登录验证码发送及验证码登录接口允许匿名 POST，其余接口均需在请求头携带 JWT：`Authorization: Bearer <token>`；接口按角色授权，`ADMIN`、`EDITOR` 可访问内容接口与自身账号接口，`/admin/users/**`、`/admin/system/**` 和 `/admin/comments` 仅 `ADMIN` 可访问，详见 [九、认证与鉴权](#九认证与鉴权)
 - **启动前置**：数据库口令、JWT 密钥、SMTP 与 Redis 参数都写在仓库外的私有配置文件 `application-secrets.yml` 中，通过 `spring.config.additional-location` 加载；同名系统环境变量或 JVM 参数会覆盖文件值，详见 [9.1](#91-前置配置私有配置与-jwt-密钥)
 
 ---
@@ -2566,6 +2566,65 @@ Authorization: Bearer <token>
 - 无引用分别依据 `person_relation.person_id`、`company_relation.company_id`、`series_item.series_id` 判定。任一对应关系存在就不命中，不按作品公开状态或类型过滤；不进一步核对关系指向的作品是否已删除。命中时返回 `{ "code": "UNREFERENCED", "message": "无引用" }`。检查为只读，不改动现有删除规则。
 - 人物、公司、系列分别分组。`duplicateCount` 是完整同名组的档案数，包含当前档案，不受关键词和分页影响。结果仅用于人工核对，不改变原有的保存、重名、关联和导入规则。
 
+## 十九、评论管理 `/admin/comments`
+
+用于处理公开站动画、书籍详情页的评论。只有 `ADMIN` 可访问，使用既有管理端 JWT；`EDITOR` 和管理端令牌缺失均不能查看或隐藏。评论属于公开站内容，不依赖收藏或个人评分。
+
+### 19.1 评论分页
+
+```http
+GET /admin/comments?page=1&targetType=ANIME&targetId=7&visibility=VISIBLE
+Authorization: Bearer <token>
+```
+
+| 参数 | 规则 |
+| --- | --- |
+| page | 可选；从 1 开始，省略为 1，只接受正整数 |
+| targetType | 可选；`ANIME` 或 `BOOK`，省略不按类型筛选 |
+| targetId | 可选；作品正整数 ID，省略不按作品筛选 |
+| visibility | 可选；`VISIBLE` 或 `HIDDEN`，省略默认只查 `VISIBLE` |
+
+```json
+{
+  "code": 200, "message": "操作成功",
+  "data": {
+    "rows": [{"id": "9007199254740993", "authorId": "1", "targetType": "ANIME", "targetId": 7,
+              "visibility": "VISIBLE", "username": "box_0001", "nickname": "昵称",
+              "avatarUrl": "https://img.example.invalid/1.png", "content": "第一行\n第二行",
+              "createdAt": "2026-12-07T10:00:00"}],
+    "total": 21, "page": 1, "pageSize": 20, "totalPages": 2
+  }
+}
+```
+
+- 每页固定 20 条，按 `createdAt` 倒序，同一时间按评论 ID 降序；`id`、`authorId` 用十进制字符串返回 bigint。
+- 行内包含公开行字段，并增加 `targetType`、`targetId`、`visibility`；不返回邮箱、角色。
+- 默认 `visibility=VISIBLE`，便于直接处理可见评论；传 `HIDDEN` 可查看已隐藏记录。`targetType`、`targetId` 可单独或组合筛选，动画和书籍相同数字 ID 分开统计。
+- 管理端列表包含隐藏作品下的评论；公开列表只在作品公开时读取。作者已删除的评论被物理删除，不会出现在任何列表。
+- 分页包装字段为 `rows`、`total`、`page`、`pageSize`、`totalPages`，与公开评论一致，不使用 `PageVO` 的 `pageNum/pages`。
+
+### 19.2 隐藏评论
+
+```http
+POST /admin/comments/9/hide
+Authorization: Bearer <token>
+```
+
+```json
+{"code":200,"message":"操作成功","data":null}
+```
+
+- 只修改 `work_comment.visibility` 为 `HIDDEN`，保留原记录、作者和内容；重复隐藏已隐藏评论仍成功。
+- 评论不存在返回业务错误“评论不存在”。隐藏后公开评论列表和总数在下一次查询立即排除该记录。
+- 管理端不提供删除接口；作者删除由公开站 `DELETE /web/account/comments/{commentId}` 完成，删除条件同时校验作者 ID。
+- 隐藏不改变作品公开状态，也不影响其他评论、收藏或评分。
+
+### 19.3 权限与部署
+
+- `/admin/comments` 与 `/admin/comments/**` 仅 `ROLE_ADMIN`；匿名返回 HTTP 401，`EDITOR` 返回 HTTP 403。
+- 在目标库执行 `sql/20261207_create_work_comment.sql`，只新增 `public.work_comment` 表和作品分页索引，依赖 `public.user_account`；可重复执行。脚本不会删除或改写已有评论数据。
+- 隐藏操作是即时数据库更新，不依赖 Redis，也不需要清理缓存。
+
 ## 作品公开状态
 
 动画和书籍共用独立表 `work_visibility`，按 `target_type + target_id` 定位，作品主表不增加 `is_public` 列。漫画和小说均为 BOOK 类型，仍使用各自的书籍 ID。
@@ -2606,7 +2665,8 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 | 动画数据传输 | `/data-transfer/anime` | 6 | export / template / preview / commit / batch / cancel |
 | 书籍数据传输 | `/data-transfer/book` | 6 | export / template / preview / commit / batch / cancel |
 | 数据质量检查 | `/data-quality` | 1 | page |
-| **合计** | | **83** | |
+| 评论管理 | `/admin/comments` | 2 | page / hide |
+| **合计** | | **85** | |
 
 ### 设计模式
 
@@ -2622,7 +2682,7 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 - **事务**：Anime 所有写操作 `@Transactional`
 - **分页查询**：Anime 支持公司、人物、系列 ID 关联筛选 + 关键词多字段匹配 + 标签 AND/OR + 评分范围 + 日期间隔 + 双字段排序，关联条件按 AND 组合
 - **VO 分层**：详情用 `AnimeVO`（含 ID），列表用 `AnimePageVO`（展开为完整对象含 name）
-- **鉴权范围**：登录接口无需令牌；`/admin/users/**` 与 `/admin/system/**` 仅 `ROLE_ADMIN`；其余接口 `ROLE_ADMIN` 或 `ROLE_EDITOR` 之一
+- **鉴权范围**：登录接口无需令牌；`/admin/users/**`、`/admin/system/**` 与 `/admin/comments` 仅 `ROLE_ADMIN`；其余接口 `ROLE_ADMIN` 或 `ROLE_EDITOR` 之一
 - **令牌撤销**：`user_account.token_version` + JWT 声明比对，账号被修改、改密或退出登录后旧令牌立即失效；无不透明黑名单、无服务端会话
 - **退出登录**：`POST /admin/logout` 递增令牌版本，客户端随后丢弃本地令牌；重复退出返回 401
 - **用户账号**：创建 / 查询 / 改资料 / 重置密码 / 删除单条；创建与删除都排斥 `ADMIN`，数据库部分唯一索引再兜底限制最多一个 `ADMIN`；改邮箱、重置密码、删除三类操作要求重新提交操作者自己的密码
@@ -2653,6 +2713,7 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 | ⚠️ 待细分 | `ADMIN` 与 `EDITOR` 在内容接口上权限完全相同，没有更细的操作级权限；`ResultCode` 预留的 401/403 未参与业务返回 |
 | ❌ 未实现 | 令牌刷新（refresh token）：令牌到期后只能重新登录；退出登录会使该账号全部旧令牌失效 |
 | ❌ 未实现 | 账号批量删除接口（当前每次只能删一个） |
+| ✅ 后端已实现 | 公开评论：游客分页读取、登录账号发评与作者删除、管理员隐藏；已做隔离 PostgreSQL 与接口测试，前端联调及真实环境验收另行进行 |
 | ❌ 未实现 | 社区评分系统（计划用 Redis；个人评分 `personal_rating` 已实现） |
 
 ---

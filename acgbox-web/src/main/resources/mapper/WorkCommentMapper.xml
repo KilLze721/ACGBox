@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.killze.acgbox.web.mapper.WorkCommentMapper">
+
+    <!-- 公开评论要求作者账号仍启用；账号删除时评论随外键级联删除。 -->
+    <sql id="publicJoin">
+        FROM work_comment c
+        JOIN user_account a ON a.id = c.author_id AND a.enabled = TRUE
+        LEFT JOIN user_profile p ON p.user_id = c.author_id
+    </sql>
+
+    <sql id="adminJoin">
+        FROM work_comment c
+        JOIN user_account a ON a.id = c.author_id
+        LEFT JOIN user_profile p ON p.user_id = c.author_id
+    </sql>
+
+    <sql id="publicWhere">
+        WHERE c.target_type = #{targetType} AND c.target_id = #{targetId} AND c.visibility = 'VISIBLE'
+    </sql>
+
+    <!-- 列顺序与 PublicRow 构造参数一致，MyBatis 按列序装配记录。 -->
+    <select id="insert" resultType="java.lang.Long" flushCache="true" useCache="false">
+        INSERT INTO work_comment (target_type, target_id, author_id, content)
+        VALUES (#{targetType}, #{targetId}, #{authorId}, #{content})
+        RETURNING id
+    </select>
+
+    <select id="selectPublicById" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$PublicRow">
+        SELECT c.id, c.author_id, a.username, p.nickname, p.avatar_url, c.content, c.created_at
+        <include refid="publicJoin"/>
+        WHERE c.id = #{id} AND c.visibility = 'VISIBLE'
+    </select>
+
+    <select id="selectPublicPage" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$PublicRow">
+        SELECT c.id, c.author_id, a.username, p.nickname, p.avatar_url, c.content, c.created_at
+        <include refid="publicJoin"/>
+        <include refid="publicWhere"/>
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countPublic" resultType="long">
+        SELECT COUNT(*)
+        <include refid="publicJoin"/>
+        <include refid="publicWhere"/>
+    </select>
+
+    <select id="selectAdminPage" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$AdminRow">
+        SELECT c.id, c.author_id, c.target_type, c.target_id, c.visibility,
+               a.username, p.nickname, p.avatar_url, c.content, c.created_at
+        <include refid="adminJoin"/>
+        WHERE c.visibility = #{visibility}
+        <if test="targetType != null">AND c.target_type = #{targetType}</if>
+        <if test="targetId != null">AND c.target_id = #{targetId}</if>
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countAdmin" resultType="long">
+        SELECT COUNT(*)
+        <include refid="adminJoin"/>
+        WHERE c.visibility = #{visibility}
+        <if test="targetType != null">AND c.target_type = #{targetType}</if>
+        <if test="targetId != null">AND c.target_id = #{targetId}</if>
+    </select>
+
+    <update id="hide">
+        UPDATE work_comment SET visibility = 'HIDDEN' WHERE id = #{id}
+    </update>
+
+    <delete id="deleteOwn">
+        DELETE FROM work_comment WHERE id = #{id} AND author_id = #{authorId}
+    </delete>
+</mapper>

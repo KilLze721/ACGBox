@@ -26,5 +26,10 @@
             <groupId>org.killze</groupId>
             <artifactId>acgbox-content</artifactId>
         </dependency>
+        <!-- 账号发评限流复用现有 Redis，读取评论不依赖 Redis。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
     </dependencies>
 </project>

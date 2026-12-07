@@ -37,7 +37,9 @@ public class SecurityConfig {
                         paths.matcher(HttpMethod.GET, "/web/account/collection"),
                         paths.matcher(HttpMethod.POST, "/web/account/collection/status"),
                         paths.matcher(HttpMethod.POST, "/web/account/collection/rating"),
-                        paths.matcher(HttpMethod.GET, "/web/account/collections")))
+                        paths.matcher(HttpMethod.GET, "/web/account/collections"),
+                        paths.matcher(HttpMethod.POST, "/web/account/comments"),
+                        paths.matcher(HttpMethod.DELETE, "/web/account/comments/{commentId}")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -58,7 +60,8 @@ public class SecurityConfig {
         var paths = PathPatternRequestMatcher.withDefaults();
         http.securityMatcher(new OrRequestMatcher(
                         paths.matcher(HttpMethod.GET, "/web/users/{userId}/profile"),
-                        paths.matcher(HttpMethod.GET, "/web/users/{userId}/collections")))
+                        paths.matcher(HttpMethod.GET, "/web/users/{userId}/collections"),
+                        paths.matcher(HttpMethod.GET, "/web/catalog/comments")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -104,6 +107,7 @@ public class SecurityConfig {
                         "/web/register").permitAll()
                 .requestMatchers("/admin/users/**").hasRole("ADMIN")
                 .requestMatchers("/admin/system/**").hasRole("ADMIN")
+                .requestMatchers("/admin/comments", "/admin/comments/**").hasRole("ADMIN")
                 .anyRequest().hasAnyRole("ADMIN", "EDITOR")
         );
 
