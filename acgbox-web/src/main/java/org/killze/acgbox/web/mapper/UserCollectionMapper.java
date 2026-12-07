@@ -18,6 +18,20 @@ import java.util.List;
  */
 public interface UserCollectionMapper {
 
+    /**
+     * 按“账号 + 作品类型 + 作品 ID”获取事务级咨询锁。
+     *
+     * 同一账号同一作品的收藏写入在事务内串行，读到的旧评分即实际写入顺序；
+     * 不同账号或不同作品不会互相阻塞。锁在事务提交或回滚时自动释放。
+     */
+    @Select("""
+            WITH collection_lock AS (
+                SELECT pg_advisory_xact_lock(hashtextextended(#{key}, 0))
+            )
+            SELECT 1 FROM collection_lock
+            """)
+    Long lockCollection(@Param("key") String key);
+
     /** 读取当前账号对一部作品的收藏状态和评分，未收藏时无结果。 */
     @Select("""
             SELECT status, rating

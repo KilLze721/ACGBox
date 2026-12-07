@@ -155,6 +155,20 @@ class CollectionServiceTests {
     }
 
     @Test
+    void shouldLockBeforeReadingOldRating() {
+        when(collectionMapper.select(1L, "ANIME", 7))
+                .thenReturn(new CollectionRow("DONE", 7), new CollectionRow("DONE", 8));
+        when(collectionMapper.updateRating(1L, "ANIME", 7, 8)).thenReturn(1);
+
+        service.saveRating(1L, ANIME_7, 8);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(collectionMapper);
+        order.verify(collectionMapper).lockCollection("1:ANIME:7");
+        order.verify(collectionMapper).select(1L, "ANIME", 7);
+        order.verify(collectionMapper).updateRating(1L, "ANIME", 7, 8);
+    }
+
+    @Test
     void shouldSaveStatusAndRatingInOneWrite() {
         when(collectionMapper.select(1L, "ANIME", 7))
                 .thenReturn(new CollectionRow("WANT", 5), new CollectionRow("DONE", 8));

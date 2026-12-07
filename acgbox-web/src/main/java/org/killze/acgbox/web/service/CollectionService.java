@@ -50,6 +50,7 @@ public class CollectionService {
     @Transactional(rollbackFor = Exception.class)
     public WebCollectionVO saveStatus(Long userId, CatalogTarget target, String status) {
         requireVisible(target);
+        lockWrite(userId, target);
         CollectionRow before = collectionMapper.select(userId, target.type(), target.id());
         if (status == null) {
             collectionMapper.delete(userId, target.type(), target.id());
@@ -67,6 +68,7 @@ public class CollectionService {
     @Transactional(rollbackFor = Exception.class)
     public WebCollectionVO saveRating(Long userId, CatalogTarget target, Integer rating) {
         requireVisible(target);
+        lockWrite(userId, target);
         CollectionRow before = collectionMapper.select(userId, target.type(), target.id());
         if (collectionMapper.updateRating(userId, target.type(), target.id(), rating) == 0) {
             throw new BusinessException("请先收藏作品后再评分");
@@ -85,6 +87,7 @@ public class CollectionService {
         if (status == null && rating != null) {
             throw new BusinessException("取消收藏时不能提交评分");
         }
+        lockWrite(userId, target);
         CollectionRow before = collectionMapper.select(userId, target.type(), target.id());
         Integer beforeRating = before == null ? null : before.rating();
         if (status == null) {
@@ -106,6 +109,11 @@ public class CollectionService {
         BigDecimal average = row.averageRating() == null ? null
                 : row.averageRating().setScale(1, RoundingMode.HALF_UP);
         return new WebRatingSummaryVO(average, row.ratingCount(), distribution);
+    }
+
+    /** 同一账号同一作品使用事务级咨询锁串行，避免并发请求都读到旧评分而漏失效。 */
+    private void lockWrite(Long userId, CatalogTarget target) {
+        collectionMapper.lockCollection(userId + ":" + target.type() + ":" + target.id());
     }
 
     /** 只有评分真的变化才失效缓存，并在事务成功提交后执行；纯状态变更不触发。 */
