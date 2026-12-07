@@ -131,8 +131,8 @@ jwt:
   # 公开站令牌使用目标标识，默认 acgbox-web，必须与管理端 audience 不同。
   # 管理端解码器只接受 audience，公开站令牌不能作为管理凭证。
   web-audience: ${ACGBOX_WEB_JWT_AUDIENCE:acgbox-web}
-  # 新签发令牌的有效期，单位秒，259200 表示 3 天；修改此值不改变已签发令牌。
-  expiration: 259200
+  # 管理端和公开站共用的 JWT 有效期，604800 秒为 7 天；不改变已签发令牌。
+  expiration: 604800
 
 # MyBatis-Plus 数据访问配置。
 mybatis-plus:

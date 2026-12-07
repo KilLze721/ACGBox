@@ -975,7 +975,7 @@ jwt:
   secret: ${ACGBOX_JWT_SECRET}   # Base64 文本，解码后不少于 32 字节
   issuer: acgbox-admin
   audience: acgbox-admin
-  expiration: 259200             # 新签发令牌的有效期，单位秒，默认 3 天
+  expiration: 604800             # 新签发令牌的有效期，单位秒，默认 7 天
 ```
 
 `JwtConfig` 会把 `secret` 按 Base64 解码，结果少于 32 字节时直接抛异常、应用启动失败。生成方式：
@@ -1018,7 +1018,7 @@ POST /admin/login/username
   "message": "操作成功",
   "data": {
     "token": "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJhY2dib3gtYWRtaW4iLCJzdWIiOiIxIiwicm9sZSI6IkFETUlOIn0.xxx",
-    "expiresIn": 259200,
+    "expiresIn": 604800,
     "id": 1,
     "username": "admin",
     "role": "ADMIN"
@@ -1069,7 +1069,7 @@ POST /admin/login/email-password
 | `aud` | `jwt.audience`，默认 `acgbox-admin` |
 | `sub` | 账号 ID |
 | `iat` | 签发时间 |
-| `exp` | 签发时间 + `jwt.expiration` 秒，默认 3 天（`259200`） |
+| `exp` | 签发时间 + `jwt.expiration` 秒，默认 7 天（`604800`） |
 | `role` | 账号角色，如 `ADMIN`、`EDITOR` |
 | `token_version` | 签发时账号的令牌版本号，用于使旧令牌失效 |
 
@@ -1642,7 +1642,7 @@ POST /admin/account/change-password
   "message": "操作成功",
   "data": {
     "token": "修改成功后签发的新登录 JWT",
-    "expiresIn": 259200,
+    "expiresIn": 604800,
     "id": 2,
     "username": "Editor",
     "role": "EDITOR"
@@ -1831,7 +1831,7 @@ POST /admin/account/email
   "message": "操作成功",
   "data": {
     "token": "绑定或换绑成功后签发的新登录 JWT",
-    "expiresIn": 259200,
+    "expiresIn": 604800,
     "id": 2,
     "username": "Editor",
     "role": "EDITOR"
@@ -1888,7 +1888,7 @@ POST /admin/account/email/unbind
   "message": "操作成功",
   "data": {
     "token": "解绑成功后签发的新登录 JWT",
-    "expiresIn": 259200,
+    "expiresIn": 604800,
     "id": 2,
     "username": "Editor",
     "role": "EDITOR"
@@ -1925,7 +1925,7 @@ POST /admin/account/email/unbind
 
 ### 11.9 修改后的登录续接
 
-- 仅 `/admin/account/change-password`、`/admin/account/email`、`/admin/account/email/unbind` 返回 `LoginVO`；请求路径、字段不变，`expiresIn` 由 `jwt.expiration` 决定，以上示例使用 259200 秒。
+- 仅 `/admin/account/change-password`、`/admin/account/email`、`/admin/account/email/unbind` 返回 `LoginVO`；请求路径、字段不变，`expiresIn` 由 `jwt.expiration` 决定，以上示例使用 604800 秒。
 - 使用现有 `saveLogin(data)` 更新 JWT、到期时间及账号摘要，再查询 `/admin/account` 回显新资料；不要再清理登录状态或跳转登录页。
 - 令牌签发在数据库修改事务内完成，签发失败回滚修改，提交失败不返回成功响应；验证码和换绑凭证消费仍不能随数据库事务回滚。
 - `/admin/account/email/code` 和 `/admin/account/email/verify-current` 不签发登录 JWT，原邮箱验证返回的 `emailChangeToken` 不是登录令牌。

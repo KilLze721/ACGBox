@@ -195,11 +195,11 @@ Content-Type: application/json
 ```json
 {
   "code": 200, "message": "操作成功",
-  "data": {"token": "<JWT>", "expiresIn": 259200, "id": 12, "username": "reader", "role": "USER"}
+  "data": {"token": "<JWT>", "expiresIn": 604800, "id": 12, "username": "reader", "role": "USER"}
 }
 ```
 
-`role` 返回账号真实角色，取值 `USER`、`EDITOR` 或 `ADMIN`。`expiresIn` 为令牌有效期秒数，取后端 `jwt.expiration`（`application.yml` 默认 259200，即 3 天，以部署配置为准）。账号不存在、密码错误、角色不受支持和账号禁用都返回 `500` 和「邮箱或密码错误」。启用人机验证时，前端在密码输入框下展示这次错误，不直接打开滑块；同一精确邮箱随后 10 分钟内的提交缺票才返回 `4601`，用 `passwordRetry` 验票后再试。仍输错返回 `500` 并重新计时，下一次提交需要新票；成功清除状态。三种角色都能从公开入口登录，但签发的公开站令牌不能用于管理接口，见 [3.4](#34-用途隔离令牌与角色边界)。
+`role` 返回账号真实角色，取值 `USER`、`EDITOR` 或 `ADMIN`。`expiresIn` 为令牌有效期秒数，取后端 `jwt.expiration`（`application.yml` 默认 604800，即 7 天，以部署配置为准）。账号不存在、密码错误、角色不受支持和账号禁用都返回 `500` 和「邮箱或密码错误」。启用人机验证时，前端在密码输入框下展示这次错误，不直接打开滑块；同一精确邮箱随后 10 分钟内的提交缺票才返回 `4601`，用 `passwordRetry` 验票后再试。仍输错返回 `500` 并重新计时，下一次提交需要新票；成功清除状态。三种角色都能从公开入口登录，但签发的公开站令牌不能用于管理接口，见 [3.4](#34-用途隔离令牌与角色边界)。
 
 ### 3.2 发送邮箱登录验证码
 
@@ -318,7 +318,7 @@ POST /web/register
 ```json
 {
   "code": 200, "message": "操作成功",
-  "data": {"token": "<JWT>", "expiresIn": 259200, "id": 11, "username": "box_0011", "role": "USER"}
+  "data": {"token": "<JWT>", "expiresIn": 604800, "id": 11, "username": "box_0011", "role": "USER"}
 }
 ```
 
