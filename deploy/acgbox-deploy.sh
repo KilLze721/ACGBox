@@ -4,7 +4,7 @@ set -Eeuo pipefail
 # 只允许发布工作流上传的指定版本，不接受任意文件路径。
 component=${1:-}
 revision=${2:-}
-[[ "$component" == frontend || "$component" == backend ]] || exit 2
+[[ "$component" == frontend || "$component" == backend || "$component" == web ]] || exit 2
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 2
 [[ $EUID == 0 ]] || { echo '请通过 sudo 运行部署命令。'; exit 2; }
 
@@ -28,27 +28,43 @@ check_backend() {
     return 1
 }
 
-if [[ "$component" == frontend ]]; then
-    [[ -f "$incoming/index.html" && -f "$FRONTEND_ROOT/index.html" ]] || exit 2
+if [[ "$component" == frontend || "$component" == web ]]; then
+    site_root=$FRONTEND_ROOT
+    site_host=$FRONTEND_HOST
+    site_check_url=$FRONTEND_CHECK_URL
+    if [[ "$component" == web ]]; then
+        # 兼容已有 deploy.env，用户端独立使用 8082 站点和发布记录。
+        site_root=${WEB_ROOT:-/www/wwwroot/acgbox-web}
+        site_host=${WEB_HOST:-$FRONTEND_HOST}
+        site_check_url=${WEB_CHECK_URL:-http://127.0.0.1:8082/anime}
+    fi
+    [[ -f "$incoming/index.html" && -f "$site_root/index.html" ]] || exit 2
     # 保留完整旧版本；资源先上传，入口最后原子替换，旧哈希资源继续保留。
     mkdir "$release/previous" "$release/new"
-    rsync -a "$FRONTEND_ROOT/" "$release/previous/"
-    rsync -a --no-owner --no-group "$incoming/" "$release/new/"
+    rsync -a "$site_root/" "$release/previous/"
+    if [[ "$component" == web ]]; then
+        [[ -z "$(find "$incoming" ! -type f ! -type d -print -quit)" ]] || { echo '上传内容包含非普通文件，停止发布。'; exit 2; }
+        # 只把常规文件复制到 root 管理的快照；保留宝塔创建的站点控制文件。
+        rsync -rlt --exclude='/.user.ini' --exclude='/.htaccess' "$incoming/" "$release/new/"
+        [[ -f "$release/new/index.html" ]] || exit 2
+    else
+        rsync -a --no-owner --no-group "$incoming/" "$release/new/"
+    fi
     [[ -z "$(find "$release/new" ! -type f ! -type d -print -quit)" ]] || { echo '上传内容包含非普通文件，停止发布。'; exit 2; }
     rollback_frontend() {
         trap - ERR HUP INT TERM
         echo '前端发布失败，恢复旧页面。'
-        rsync -a --exclude=index.html "$release/previous/" "$FRONTEND_ROOT/"
-        install -m 644 "$release/previous/index.html" "$FRONTEND_ROOT/.index-rollback.html"
-        mv -f "$FRONTEND_ROOT/.index-rollback.html" "$FRONTEND_ROOT/index.html"
+        rsync -a --exclude=index.html "$release/previous/" "$site_root/"
+        install -m 644 "$release/previous/index.html" "$site_root/.index-rollback.html"
+        mv -f "$site_root/.index-rollback.html" "$site_root/index.html"
         exit 1
     }
     trap rollback_frontend ERR HUP INT TERM
-    rsync -a --chmod=D755,F644 --exclude=index.html "$release/new/" "$FRONTEND_ROOT/"
-    install -m 644 "$release/new/index.html" "$FRONTEND_ROOT/.index-$revision.html"
-    mv -f "$FRONTEND_ROOT/.index-$revision.html" "$FRONTEND_ROOT/index.html"
-    curl --noproxy '*' -fsS --max-time 10 -H "Host: $FRONTEND_HOST" \
-        -H 'Cache-Control: no-cache' "$FRONTEND_CHECK_URL" -o "$release/served.html"
+    rsync -a --chmod=D755,F644 --exclude=index.html "$release/new/" "$site_root/"
+    install -m 644 "$release/new/index.html" "$site_root/.index-$revision.html"
+    mv -f "$site_root/.index-$revision.html" "$site_root/index.html"
+    curl --noproxy '*' -fsS --max-time 10 -H "Host: $site_host" \
+        -H 'Cache-Control: no-cache' "$site_check_url" -o "$release/served.html"
     cmp "$release/new/index.html" "$release/served.html"
     trap - ERR HUP INT TERM
 else

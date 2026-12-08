@@ -8,7 +8,8 @@ if ! id acgbox-deploy >/dev/null 2>&1; then
     useradd --create-home --shell /bin/bash acgbox-deploy
 fi
 install -d -o acgbox-deploy -g acgbox-deploy -m 750 \
-    /var/lib/acgbox-deploy/incoming/frontend /var/lib/acgbox-deploy/incoming/backend
+    /var/lib/acgbox-deploy/incoming/frontend /var/lib/acgbox-deploy/incoming/backend \
+    /var/lib/acgbox-deploy/incoming/web
 install -d -o acgbox-deploy -g acgbox-deploy -m 700 /home/acgbox-deploy/.ssh
 install -d -o root -g root -m 755 /etc/acgbox /opt/acgbox/releases
 install -o root -g root -m 755 "$script_dir/acgbox-deploy.sh" /usr/local/sbin/acgbox-deploy
