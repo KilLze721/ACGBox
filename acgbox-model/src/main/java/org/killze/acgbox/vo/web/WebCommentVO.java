@@ -7,4 +7,5 @@ import java.time.LocalDateTime;
  * 不返回邮箱、角色或其他账号信息。
  */
 public record WebCommentVO(String id, String authorId, String username, String nickname,
-                           String avatarUrl, String content, LocalDateTime createdAt) { }
+                           String avatarUrl, String content, LocalDateTime createdAt,
+                           int likeCount, Boolean likedByMe) { }

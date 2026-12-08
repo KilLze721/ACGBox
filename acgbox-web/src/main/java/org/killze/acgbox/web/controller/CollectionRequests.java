@@ -86,6 +86,11 @@ final class CollectionRequests {
         }
     }
 
+    /** 公开读取接口允许游客，登录时才返回账号 ID。 */
+    static Long optionalUserId(Principal principal) {
+        return principal == null ? null : userId(principal);
+    }
+
     /** 收藏列表页码从 1 开始，省略时按 1 处理，不接受小数或非数字。 */
     static int page(String value) {
         if (value == null || value.isBlank()) {

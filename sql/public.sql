@@ -736,6 +736,7 @@ CACHE 1
   "author_id" int8 NOT NULL,
   "content" text COLLATE "pg_catalog"."default" NOT NULL,
   "visibility" varchar(16) COLLATE "pg_catalog"."default" NOT NULL DEFAULT 'VISIBLE'::character varying,
+  "like_count" int4 NOT NULL DEFAULT 0,
   "created_at" timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP
 )
 ;
@@ -745,6 +746,7 @@ COMMENT ON COLUMN "public"."work_comment"."target_id" IS '作品 ID：对应 ani
 COMMENT ON COLUMN "public"."work_comment"."author_id" IS '作者账号 ID：关联 user_account.id，删除账号时同步删除评论';
 COMMENT ON COLUMN "public"."work_comment"."content" IS '纯文本内容：保留换行，去除两端空白，1 到 500 个字符（Unicode 码点）';
 COMMENT ON COLUMN "public"."work_comment"."visibility" IS '可见性：VISIBLE 公开，HIDDEN 管理员隐藏';
+COMMENT ON COLUMN "public"."work_comment"."like_count" IS '点赞总数：PostgreSQL 保存，Redis 集合只记录当前点赞账号；只增删实际变化的成员';
 COMMENT ON COLUMN "public"."work_comment"."created_at" IS '发布时间，公开列表按它倒序，同时间按评论 ID 倒序';
 COMMENT ON TABLE "public"."work_comment" IS '作品评论：游客读取公开评论，作者可删除本人评论，管理员可隐藏';
 
@@ -1304,6 +1306,7 @@ CREATE INDEX "idx_work_comment_target_created" ON "public"."work_comment" USING 
 ALTER TABLE "public"."work_comment" ADD CONSTRAINT "ck_work_comment_target_type" CHECK (target_type::text = ANY (ARRAY['ANIME'::character varying, 'BOOK'::character varying]::text[]));
 ALTER TABLE "public"."work_comment" ADD CONSTRAINT "ck_work_comment_visibility" CHECK (visibility::text = ANY (ARRAY['VISIBLE'::character varying, 'HIDDEN'::character varying]::text[]));
 ALTER TABLE "public"."work_comment" ADD CONSTRAINT "ck_work_comment_content" CHECK (char_length(content) >= 1 AND char_length(content) <= 500);
+ALTER TABLE "public"."work_comment" ADD CONSTRAINT "ck_work_comment_like_count" CHECK (like_count >= 0);
 
 -- ----------------------------
 -- Primary Key structure for table work_comment

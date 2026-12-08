@@ -5,16 +5,20 @@ import org.junit.jupiter.api.Test;
 import org.killze.acgbox.exception.BusinessException;
 import org.killze.acgbox.exception.WebAuthException;
 import org.killze.acgbox.vo.web.AdminCommentVO;
+import org.killze.acgbox.vo.web.CommentLikeVO;
 import org.killze.acgbox.vo.web.CommentPageVO;
 import org.killze.acgbox.vo.web.WebCommentVO;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.WorkCommentMapper;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.AdminRow;
+import org.killze.acgbox.web.mapper.WorkCommentMapper.LikeTargetRow;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.PublicRow;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -58,10 +62,18 @@ class CommentServiceTests {
                 .thenReturn(0L);
     }
 
+    /** 点赞路径需要可用的短锁；单独启用，避免影响游客/隐藏作品不访问 Redis 的断言。 */
+    @SuppressWarnings("unchecked")
+    private void enableLikeLock() {
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+    }
+
     @Test
     void shouldTrimEndsAndKeepInternalNewlines() {
         PublicRow row = new PublicRow(9L, 1L, "box_0001", "昵称", "/avatar.png",
-                "第一行\n第二行", CREATED);
+                "第一行\n第二行", CREATED, 0);
         when(commentMapper.insert("ANIME", 7L, 1L, "第一行\n第二行")).thenReturn(9L);
         when(commentMapper.selectPublicById(9L)).thenReturn(row);
 
@@ -75,7 +87,7 @@ class CommentServiceTests {
 
     @Test
     void shouldCountUnicodeCodePointsForLimit() {
-        PublicRow row = new PublicRow(9L, 1L, "u", null, null, "字".repeat(500), CREATED);
+        PublicRow row = new PublicRow(9L, 1L, "u", null, null, "字".repeat(500), CREATED, 0);
         when(commentMapper.insert("ANIME", 7L, 1L, "字".repeat(500))).thenReturn(9L);
         when(commentMapper.selectPublicById(9L)).thenReturn(row);
 
@@ -89,7 +101,7 @@ class CommentServiceTests {
     @Test
     void shouldAcceptEmojiWithinCodePointLimit() {
         String content = "😀".repeat(250);
-        PublicRow row = new PublicRow(9L, 1L, "u", null, null, content, CREATED);
+        PublicRow row = new PublicRow(9L, 1L, "u", null, null, content, CREATED, 0);
         when(commentMapper.insert("ANIME", 7L, 1L, content)).thenReturn(9L);
         when(commentMapper.selectPublicById(9L)).thenReturn(row);
 
@@ -136,7 +148,7 @@ class CommentServiceTests {
 
     @Test
     void shouldRejectSecondSubmitWithinRateLimitWindow() {
-        PublicRow row = new PublicRow(9L, 1L, "box_0001", null, null, "内容", CREATED);
+        PublicRow row = new PublicRow(9L, 1L, "box_0001", null, null, "内容", CREATED, 0);
         when(commentMapper.insert("ANIME", 7L, 1L, "内容")).thenReturn(9L);
         when(commentMapper.selectPublicById(9L)).thenReturn(row);
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
@@ -166,7 +178,7 @@ class CommentServiceTests {
     @Test
     void shouldMapPublicPageWithFixedSizeAndOffset() {
         PublicRow row = new PublicRow(9007199254740993L, 9007199254740995L, "box_0001", "昵称",
-                "/a.png", "内容", CREATED);
+                "/a.png", "内容", CREATED, 0);
         when(commentMapper.countPublic("ANIME", 7L)).thenReturn(21L);
         when(commentMapper.selectPublicPage("ANIME", 7L, 20, 0L)).thenReturn(List.of(row));
 
@@ -252,6 +264,96 @@ class CommentServiceTests {
         assertEquals("targetId 必须为有效的作品 ID",
                 assertThrows(BusinessException.class,
                         () -> service.adminComments(1, null, 0L, null)).getMessage());
+    }
+
+    @Test
+    void shouldLikeIdempotentlyWithDatabaseCount() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString())).thenReturn(1L, 0L);
+        when(commentMapper.incrementLike(9L)).thenReturn(3);
+        when(commentMapper.selectLikeCount(9L)).thenReturn(3);
+
+        CommentLikeVO first = service.setLike(1L, 9L, true);
+        CommentLikeVO duplicate = service.setLike(1L, 9L, true);
+
+        assertEquals(3, first.likeCount());
+        assertTrue(first.likedByMe());
+        assertEquals(3, duplicate.likeCount());
+        assertTrue(duplicate.likedByMe());
+        verify(commentMapper, times(1)).incrementLike(9L);
+        verify(commentMapper).selectLikeCount(9L);
+    }
+
+    @Test
+    void shouldUnlikeAndFloorCountAtZero() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString())).thenReturn(1L);
+        when(commentMapper.decrementLike(9L)).thenReturn(0);
+
+        CommentLikeVO result = service.setLike(1L, 9L, false);
+
+        assertEquals(0, result.likeCount());
+        assertEquals(false, result.likedByMe());
+        verify(commentMapper).decrementLike(9L);
+    }
+
+    @Test
+    void shouldCompensateWhenDatabaseWriteFails() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString())).thenReturn(1L);
+        when(commentMapper.incrementLike(9L)).thenThrow(new DataAccessResourceFailureException("offline"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.setLike(1L, 9L, true));
+
+        assertEquals("点赞服务暂不可用，请稍后重试", error.getMessage());
+        verify(redis, times(2)).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void shouldRejectLikeWhenCommentHidden() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(null);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.setLike(1L, 9L, true));
+
+        assertEquals("评论不存在或已隐藏", error.getMessage());
+        verify(commentMapper, never()).incrementLike(anyLong());
+    }
+
+    @Test
+    void shouldRejectLikeWhenWorkHidden() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 8L));
+        when(catalogMapper.selectVisibleWorkId(true, 8L)).thenReturn(null);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.setLike(1L, 9L, true));
+
+        assertEquals("作品不存在或未公开", error.getMessage());
+        verify(commentMapper, never()).incrementLike(anyLong());
+    }
+
+    @Test
+    void shouldRejectLikeWhenRedisLockUnavailable() {
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenThrow(new DataAccessResourceFailureException("offline"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.setLike(1L, 9L, true));
+
+        assertEquals("点赞服务暂不可用，请稍后重试", error.getMessage());
+        verifyNoInteractions(commentMapper);
     }
 
     @Test

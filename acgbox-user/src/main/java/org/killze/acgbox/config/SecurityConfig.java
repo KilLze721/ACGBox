@@ -40,7 +40,8 @@ public class SecurityConfig {
                         paths.matcher(HttpMethod.GET, "/web/account/collections"),
                         paths.matcher(HttpMethod.POST, "/web/account/collection/save"),
                         paths.matcher(HttpMethod.POST, "/web/account/comments"),
-                        paths.matcher(HttpMethod.DELETE, "/web/account/comments/{commentId}")))
+                        paths.matcher(HttpMethod.DELETE, "/web/account/comments/{commentId}"),
+                        paths.matcher(HttpMethod.PUT, "/web/account/comments/{commentId}/like")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().hasAnyRole("USER", "EDITOR", "ADMIN"))
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -61,8 +62,7 @@ public class SecurityConfig {
         var paths = PathPatternRequestMatcher.withDefaults();
         http.securityMatcher(new OrRequestMatcher(
                         paths.matcher(HttpMethod.GET, "/web/users/{userId}/profile"),
-                        paths.matcher(HttpMethod.GET, "/web/users/{userId}/collections"),
-                        paths.matcher(HttpMethod.GET, "/web/catalog/comments")))
+                        paths.matcher(HttpMethod.GET, "/web/users/{userId}/collections")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -83,7 +83,8 @@ public class SecurityConfig {
         var paths = PathPatternRequestMatcher.withDefaults();
         http.securityMatcher(new OrRequestMatcher(
                         paths.matcher(HttpMethod.GET, "/web/anime/page"),
-                        paths.matcher(HttpMethod.GET, "/web/book/page")))
+                        paths.matcher(HttpMethod.GET, "/web/book/page"),
+                        paths.matcher(HttpMethod.GET, "/web/catalog/comments")))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().permitAll())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

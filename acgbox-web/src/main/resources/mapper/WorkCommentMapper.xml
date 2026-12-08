@@ -27,13 +27,13 @@
     </select>
 
     <select id="selectPublicById" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$PublicRow">
-        SELECT c.id, c.author_id, a.username, p.nickname, p.avatar_url, c.content, c.created_at
+        SELECT c.id, c.author_id, a.username, p.nickname, p.avatar_url, c.content, c.created_at, c.like_count
         <include refid="publicJoin"/>
         WHERE c.id = #{id} AND c.visibility = 'VISIBLE'
     </select>
 
     <select id="selectPublicPage" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$PublicRow">
-        SELECT c.id, c.author_id, a.username, p.nickname, p.avatar_url, c.content, c.created_at
+        SELECT c.id, c.author_id, a.username, p.nickname, p.avatar_url, c.content, c.created_at, c.like_count
         <include refid="publicJoin"/>
         <include refid="publicWhere"/>
         ORDER BY c.created_at DESC, c.id DESC
@@ -72,4 +72,29 @@
     <delete id="deleteOwn">
         DELETE FROM work_comment WHERE id = #{id} AND author_id = #{authorId}
     </delete>
+
+    <select id="selectLikeTarget" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$LikeTargetRow">
+        SELECT c.target_type, c.target_id
+        FROM work_comment c
+        JOIN user_account a ON a.id = c.author_id AND a.enabled = TRUE
+        WHERE c.id = #{id} AND c.visibility = 'VISIBLE'
+    </select>
+
+    <select id="incrementLike" resultType="java.lang.Integer" flushCache="true" useCache="false">
+        UPDATE work_comment
+        SET like_count = like_count + 1
+        WHERE id = #{id} AND visibility = 'VISIBLE'
+        RETURNING like_count
+    </select>
+
+    <select id="decrementLike" resultType="java.lang.Integer" flushCache="true" useCache="false">
+        UPDATE work_comment
+        SET like_count = GREATEST(like_count - 1, 0)
+        WHERE id = #{id} AND visibility = 'VISIBLE'
+        RETURNING like_count
+    </select>
+
+    <select id="selectLikeCount" resultType="java.lang.Integer">
+        SELECT like_count FROM work_comment WHERE id = #{id} AND visibility = 'VISIBLE'
+    </select>
 </mapper>

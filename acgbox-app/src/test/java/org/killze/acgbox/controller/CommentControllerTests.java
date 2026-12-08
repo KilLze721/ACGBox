@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.killze.acgbox.config.JwtConfig;
 import org.killze.acgbox.config.SecurityConfig;
 import org.killze.acgbox.entity.user.UserAccount;
@@ -12,6 +14,7 @@ import org.killze.acgbox.exception.GlobalExceptionHandler;
 import org.killze.acgbox.exception.WebAuthException;
 import org.killze.acgbox.mapper.UserAccountMapper;
 import org.killze.acgbox.vo.web.AdminCommentVO;
+import org.killze.acgbox.vo.web.CommentLikeVO;
 import org.killze.acgbox.vo.web.CommentPageVO;
 import org.killze.acgbox.vo.web.WebCommentVO;
 import org.killze.acgbox.web.controller.AccountCommentController;
@@ -53,6 +56,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -99,10 +103,12 @@ class CommentControllerTests {
     }
 
     @Test
-    void shouldReadPublicCommentsWithoutValidToken() throws Exception {
+    void shouldReadPublicCommentsWithOptionalWebToken() throws Exception {
         WebCommentVO row = new WebCommentVO("9007199254740993", "1", "box_0001", "昵称",
-                "/avatar.png", "内容", CREATED);
-        when(commentService.publicComments(CatalogTarget.of("ANIME", 7L), 1))
+                "/avatar.png", "内容", CREATED, 7, false);
+        when(commentService.publicComments(CatalogTarget.of("ANIME", 7L), 1, null))
+                .thenReturn(new CommentPageVO<>(List.of(row), 21L, 1, 20, 2));
+        when(commentService.publicComments(CatalogTarget.of("ANIME", 7L), 1, 1L))
                 .thenReturn(new CommentPageVO<>(List.of(row), 21L, 1, 20, 2));
 
         mockMvc.perform(get(PUBLIC).param("targetType", "ANIME").param("targetId", "7"))
@@ -111,21 +117,25 @@ class CommentControllerTests {
                 .andExpect(jsonPath("$.data.rows[0].id").value("9007199254740993"))
                 .andExpect(jsonPath("$.data.rows[0].authorId").value("1"))
                 .andExpect(jsonPath("$.data.rows[0].nickname").value("昵称"))
+                .andExpect(jsonPath("$.data.rows[0].likeCount").value(7))
+                .andExpect(jsonPath("$.data.rows[0].likedByMe").value(false))
                 .andExpect(jsonPath("$.data.rows[0].email").doesNotExist())
                 .andExpect(jsonPath("$.data.rows[0].role").doesNotExist())
                 .andExpect(jsonPath("$.data.total").value(21))
                 .andExpect(jsonPath("$.data.pageSize").value(20))
                 .andExpect(jsonPath("$.data.totalPages").value(2))
-                .andExpect(header().string("Cache-Control", containsString("no-store")));
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(header().string(HttpHeaders.VARY, containsString("Authorization")));
 
         mockMvc.perform(get(PUBLIC).param("targetType", "ANIME").param("targetId", "7")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken()))
                 .andExpect(status().isOk());
         mockMvc.perform(get(PUBLIC).param("targetType", "ANIME").param("targetId", "7")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer invalid-token"))
-                .andExpect(status().isOk());
+                .andExpect(status().isUnauthorized());
 
-        verify(commentService, times(3)).publicComments(CatalogTarget.of("ANIME", 7L), 1);
+        verify(commentService).publicComments(CatalogTarget.of("ANIME", 7L), 1, null);
+        verify(commentService).publicComments(CatalogTarget.of("ANIME", 7L), 1, 1L);
     }
 
     @Test
@@ -152,7 +162,7 @@ class CommentControllerTests {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + managementToken()))
                 .andExpect(status().isUnauthorized());
 
-        WebCommentVO row = new WebCommentVO("9", "1", "box_0001", null, null, "内容", CREATED);
+        WebCommentVO row = new WebCommentVO("9", "1", "box_0001", null, null, "内容", CREATED, 0, false);
         when(commentService.create(eq(1L), eq(CatalogTarget.of("ANIME", 7L)), any()))
                 .thenReturn(row);
         mockMvc.perform(post(ACCOUNT).contentType(MediaType.APPLICATION_JSON)
@@ -169,6 +179,48 @@ class CommentControllerTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         verify(commentService).deleteOwn(1L, 55L);
+    }
+
+    @Test
+    void shouldLikeAndUnlikeWithWebToken() throws Exception {
+        mockMvc.perform(put(ACCOUNT + "/9/like").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"liked\":true}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(put(ACCOUNT + "/9/like").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"liked\":true}")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + managementToken()))
+                .andExpect(status().isUnauthorized());
+
+        when(commentService.setLike(1L, 9L, true)).thenReturn(new CommentLikeVO(3, true));
+        when(commentService.setLike(1L, 9L, false)).thenReturn(new CommentLikeVO(2, false));
+
+        mockMvc.perform(put(ACCOUNT + "/9/like").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"liked\":true}")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.likeCount").value(3))
+                .andExpect(jsonPath("$.data.likedByMe").value(true));
+        mockMvc.perform(put(ACCOUNT + "/9/like").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"liked\":false}")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.likeCount").value(2))
+                .andExpect(jsonPath("$.data.likedByMe").value(false));
+
+        verify(commentService).setLike(1L, 9L, true);
+        verify(commentService).setLike(1L, 9L, false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"liked\":\"true\"}", "{\"liked\":1}"})
+    void shouldRejectInvalidLikeBody(String body) throws Exception {
+        mockMvc.perform(put(ACCOUNT + "/9/like").contentType(MediaType.APPLICATION_JSON)
+                        .content(body)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + webToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500));
+
+        verifyNoInteractions(commentService);
     }
 
     @Test

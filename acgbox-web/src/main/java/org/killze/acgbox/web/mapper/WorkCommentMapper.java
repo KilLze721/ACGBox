@@ -42,12 +42,27 @@ public interface WorkCommentMapper {
     /** 作者删除本人评论；非作者或不存在时影响行数为 0。 */
     int deleteOwn(@Param("id") long id, @Param("authorId") long authorId);
 
+    /** 读取可点赞评论所属作品；隐藏评论或作者禁用时无结果。 */
+    LikeTargetRow selectLikeTarget(@Param("id") long id);
+
+    /** 原子增加点赞总数并返回新值；评论不可见时无结果。 */
+    Integer incrementLike(@Param("id") long id);
+
+    /** 原子减少点赞总数并返回新值，最低为 0；评论不可见时无结果。 */
+    Integer decrementLike(@Param("id") long id);
+
+    /** 读取可见评论的当前点赞总数，用于重复请求返回最新值。 */
+    Integer selectLikeCount(@Param("id") long id);
+
     /** 公开行投影。 */
     record PublicRow(Long id, Long authorId, String username, String nickname, String avatarUrl,
-                     String content, LocalDateTime createdAt) { }
+                     String content, LocalDateTime createdAt, int likeCount) { }
 
     /** 管理端行投影，额外包含作品定位和可见性。 */
     record AdminRow(Long id, Long authorId, String targetType, Long targetId, String visibility,
                     String username, String nickname, String avatarUrl, String content,
                     LocalDateTime createdAt) { }
+
+    /** 可点赞评论的作品定位。 */
+    record LikeTargetRow(String targetType, Long targetId) { }
 }

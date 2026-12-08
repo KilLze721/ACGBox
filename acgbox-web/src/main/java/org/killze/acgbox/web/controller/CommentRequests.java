@@ -79,4 +79,13 @@ final class CommentRequests {
         }
         return value;
     }
+
+    /** 点赞请求必须显式提交布尔 liked，不接受字符串或隐式取反。 */
+    static boolean liked(JsonNode body) {
+        JsonNode node = body.get("liked");
+        if (node == null || !node.isBoolean()) {
+            throw new BusinessException("liked 必须为 true 或 false");
+        }
+        return node.booleanValue();
+    }
 }
