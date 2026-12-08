@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.killze.acgbox.exception.BusinessException;
 import org.mockito.ArgumentCaptor;
+import org.mockito.invocation.InvocationOnMock;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -43,6 +44,9 @@ class RegisterCodeCaseSensitivityTests {
     private StringRedisTemplate redis;
     private JavaMailSender mailSender;
     private Map<String, String> stored;
+    private Map<String, Integer> failures;
+    private Map<String, Integer> attempts;
+    private Map<String, Integer> sourceCounts;
 
     @BeforeEach
     void setUp() {
@@ -58,27 +62,64 @@ class RegisterCodeCaseSensitivityTests {
         ReflectionTestUtils.setField(service, "from", "noreply@example.com");
 
         stored = new HashMap<>();
+        failures = new HashMap<>();
+        attempts = new HashMap<>();
+        sourceCounts = new HashMap<>();
+        // 发码只调用一个参数：来源限流或使用三键的写入摘要脚本。
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
-                .thenAnswer(invocation -> {
-                    List<String> keys = invocation.getArgument(1);
-                    String argument = invocation.getArgument(2);
-                    if (keys.size() == 3) {
-                        // 发码：第三个键存验证码摘要
-                        stored.put(keys.get(2), argument);
-                        return 1L;
-                    }
-                    if (!argument.matches("[0-9a-f]{64}")) {
-                        // 来源限流窗口参数不是摘要
-                        return 1L;
-                    }
-                    // 验码：只有摘要匹配才一次性消费
-                    String digest = stored.get(keys.get(0));
-                    if (digest == null || !digest.equals(argument)) {
-                        return 0L;
-                    }
-                    stored.remove(keys.get(0));
+                .thenAnswer(this::sendOrLimit);
+        // 验码脚本实际传摘要、邮箱失败上限、窗口三个参数，和发码调用分开模拟。
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString()))
+                .thenAnswer(this::verifyWebOtp);
+    }
+
+    /** 模拟注册发码的来源计数和三键摘要写入，成功时保存当前邮箱专属验证码。 */
+    private Long sendOrLimit(InvocationOnMock invocation) {
+        List<String> keys = invocation.getArgument(1);
+        String argument = invocation.getArgument(2);
+        if (keys.size() == 3) {
+            stored.put(keys.get(2), argument);
+            attempts.put(keys.get(2), 0);
+            return 1L;
+        }
+        sourceCounts.merge(keys.get(0), 1, Integer::sum);
+        return (long) sourceCounts.get(keys.get(0));
+    }
+
+    /**
+     * 模拟 verify-otp.lua 的键和参数顺序：KEYS[1] 失败窗口、KEYS[2] 当前验证码，
+     * ARGV[1] 摘要、ARGV[2] 失败上限、ARGV[3] 窗口秒数。
+     */
+    private Long verifyWebOtp(InvocationOnMock invocation) {
+        List<String> keys = invocation.getArgument(1);
+        String digest = invocation.getArgument(2);
+        int limit = Integer.parseInt(invocation.getArgument(3));
+        long windowSeconds = Long.parseLong(invocation.getArgument(4));
+        String failureKey = keys.get(0);
+        if (failures.getOrDefault(failureKey, 0) >= limit) {
+            return 1L + Math.max(1L, windowSeconds);
+        }
+        if (keys.size() > 1) {
+            String codeKey = keys.get(1);
+            String storedDigest = stored.get(codeKey);
+            if (storedDigest != null) {
+                if (storedDigest.equals(digest)) {
+                    // 一次性消费成功，同时清除验证码和失败计数。
+                    stored.remove(codeKey);
+                    attempts.remove(codeKey);
+                    failures.remove(failureKey);
                     return 1L;
-                });
+                }
+                int wrongAttempts = attempts.merge(codeKey, 1, Integer::sum);
+                if (wrongAttempts >= 5) {
+                    stored.remove(codeKey);
+                    attempts.remove(codeKey);
+                }
+            }
+        }
+        failures.merge(failureKey, 1, Integer::sum);
+        return 0L;
     }
 
     @Test
