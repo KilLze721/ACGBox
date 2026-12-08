@@ -153,11 +153,14 @@ public class CommentService {
                         // DONE 表示数据库已成功；仅当集合仍保留该账号时才直接返回。
                         // 集合已丢失时按允许再赞的边界，清理 DONE 后重新切换并计数。
                         if (likedMember(commentId, userId) && pending.liked() == liked) {
-                            return new CommentLikeVO(requireLikeCount(commentId), liked);
+                            Integer current = requireLikeCount(commentId);
+                            clearDone(commentId, userId);
+                            return new CommentLikeVO(current, liked);
                         }
                     } else {
                         Integer resolved = resolvePending(commentId, userId, pending);
                         if (pending.liked() == liked) {
+                            clearDone(commentId, userId);
                             return new CommentLikeVO(resolved, liked);
                         }
                         // 上一次目标已结算，但当前请求方向不同，继续按当前请求切换。
@@ -255,6 +258,15 @@ public class CommentService {
             return null;
         }
         return new PendingLike("1".equals(state), done, payload);
+    }
+
+    /** 重复请求识别到 DONE 后尽力清除；删除失败时 DONE 仍保留，重复请求依旧不会增减计数。 */
+    private void clearDone(long commentId, long userId) {
+        try {
+            redis.delete(likePendingKey(commentId, userId));
+        } catch (DataAccessException exception) {
+            log.warn("评论点赞 DONE 标记清除失败: commentId={}", commentId);
+        }
     }
 
     /** 数据库成功后写入 DONE 标记；保留标记供重复请求识别“已计数”，避免再次增减。 */
