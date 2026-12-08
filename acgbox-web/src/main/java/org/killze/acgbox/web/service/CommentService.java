@@ -52,7 +52,6 @@ public class CommentService {
     private static final DefaultRedisScript<Long> LIMIT_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<Long> TOGGLE_LIKE_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<Long> COMPENSATE_LIKE_SCRIPT = new DefaultRedisScript<>();
-    private static final DefaultRedisScript<Long> FINISH_LIKE_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<Long> RELEASE_LIKE_LOCK_SCRIPT = new DefaultRedisScript<>();
 
     static {
@@ -62,8 +61,6 @@ public class CommentService {
         TOGGLE_LIKE_SCRIPT.setResultType(Long.class);
         COMPENSATE_LIKE_SCRIPT.setLocation(new ClassPathResource("redis/comment/compensate-like.lua"));
         COMPENSATE_LIKE_SCRIPT.setResultType(Long.class);
-        FINISH_LIKE_SCRIPT.setLocation(new ClassPathResource("redis/comment/finish-like.lua"));
-        FINISH_LIKE_SCRIPT.setResultType(Long.class);
         RELEASE_LIKE_LOCK_SCRIPT.setLocation(new ClassPathResource("redis/comment/release-like-lock.lua"));
         RELEASE_LIKE_LOCK_SCRIPT.setResultType(Long.class);
     }
@@ -135,8 +132,9 @@ public class CommentService {
     /**
      * 设置当前账号的点赞状态。
      *
-     * Redis 集合负责账号级幂等，PostgreSQL 只保存总数。切换集合时一并写入待确认标记：
-     * 若 Redis 命令超时后才执行，后续重试可根据标记补做一次数据库计数，避免“已赞但总数为 0”。
+     * Redis 集合负责账号级幂等，PostgreSQL 只保存总数。切换集合时一并写入 PENDING 标记：
+     * 若 Redis 命令超时后才执行，后续重试可根据标记补做一次数据库计数；数据库成功后标记改为 DONE，
+     * 清理失败时重复请求也不会再次增减总数。
      */
     public CommentLikeVO setLike(long userId, long commentId, boolean liked) {
         String lockKey = likeLockKey(commentId, userId);
@@ -151,11 +149,19 @@ public class CommentService {
             for (int attempt = 0; attempt < 2; attempt++) {
                 PendingLike pending = readPending(commentId, userId);
                 if (pending != null) {
-                    Integer resolved = resolvePending(commentId, userId, pending);
-                    if (pending.liked() == liked) {
-                        return new CommentLikeVO(resolved, liked);
+                    if (pending.done()) {
+                        // DONE 表示数据库已成功；仅当集合仍保留该账号时才直接返回。
+                        // 集合已丢失时按允许再赞的边界，清理 DONE 后重新切换并计数。
+                        if (likedMember(commentId, userId) && pending.liked() == liked) {
+                            return new CommentLikeVO(requireLikeCount(commentId), liked);
+                        }
+                    } else {
+                        Integer resolved = resolvePending(commentId, userId, pending);
+                        if (pending.liked() == liked) {
+                            return new CommentLikeVO(resolved, liked);
+                        }
+                        // 上一次目标已结算，但当前请求方向不同，继续按当前请求切换。
                     }
-                    // 上一次目标已结算，但当前请求方向不同，继续按当前请求切换。
                 }
                 String expected = token + "|" + (liked ? "1" : "0");
                 Long changed;
@@ -190,7 +196,11 @@ public class CommentService {
                     compensateLike(commentId, userId, liked, expected);
                     throw new BusinessException("评论不存在或已隐藏");
                 }
-                finishPending(commentId, userId, expected);
+                if (!finishPending(commentId, userId, expected)) {
+                    // 数据库已变更但无法写入 DONE 标记时撤销本次计数，避免后续重试再次累加。
+                    rollbackCommittedLike(commentId, liked);
+                    throw likeUnavailable();
+                }
                 return new CommentLikeVO(current, liked);
             }
             throw likeUnavailable();
@@ -199,7 +209,7 @@ public class CommentService {
         }
     }
 
-    /** 读取并结算上一次未确认的点赞目标；只有数据库成功后删除标记。 */
+    /** 读取并结算 PENDING 标记；DONE 标记直接返回，不补计数。 */
     private Integer resolvePending(long commentId, long userId, PendingLike pending) {
         Integer current;
         try {
@@ -213,11 +223,14 @@ public class CommentService {
             finishPending(commentId, userId, pending.raw());
             throw new BusinessException("评论不存在或已隐藏");
         }
-        finishPending(commentId, userId, pending.raw());
+        if (!finishPending(commentId, userId, pending.raw())) {
+            rollbackCommittedLike(commentId, pending.liked());
+            throw likeUnavailable();
+        }
         return current;
     }
 
-    /** 读取待确认标记；Redis 不可用时拒绝写入，避免再次产生未知状态。 */
+    /** 读取待确认/DONE 标记；Redis 不可用时拒绝写入，避免再次产生未知状态。 */
     private PendingLike readPending(long commentId, long userId) {
         String raw;
         try {
@@ -228,29 +241,54 @@ public class CommentService {
         if (raw == null) {
             return null;
         }
-        int separator = raw.lastIndexOf('|');
-        if (separator < 1 || separator == raw.length() - 1) {
+        boolean done = raw.startsWith("DONE|");
+        String payload = done ? raw.substring("DONE|".length())
+                : raw.startsWith("PENDING|") ? raw.substring("PENDING|".length()) : raw;
+        int separator = payload.lastIndexOf('|');
+        if (separator < 1 || separator == payload.length() - 1) {
             log.warn("评论点赞待确认标记格式无效: commentId={}", commentId);
             return null;
         }
-        String state = raw.substring(separator + 1);
+        String state = payload.substring(separator + 1);
         if (!"0".equals(state) && !"1".equals(state)) {
             log.warn("评论点赞待确认状态无效: commentId={}", commentId);
             return null;
         }
-        return new PendingLike("1".equals(state), raw);
+        return new PendingLike("1".equals(state), done, payload);
     }
 
-    /** 数据库成功后删除本次操作标记；失败时保留标记由 TTL 或下次重试兜底。 */
-    private void finishPending(long commentId, long userId, String expected) {
+    /** 数据库成功后写入 DONE 标记；保留标记供重复请求识别“已计数”，避免再次增减。 */
+    private boolean finishPending(long commentId, long userId, String expected) {
         try {
-            Long result = redis.execute(FINISH_LIKE_SCRIPT,
-                    List.of(likePendingKey(commentId, userId)), expected);
-            if (result == null || result == 0) {
-                log.warn("评论点赞待确认标记未清除: commentId={}", commentId);
+            redis.opsForValue().set(likePendingKey(commentId, userId),
+                    "DONE|" + expected, Duration.ofSeconds(LIKE_PENDING_TTL_SECONDS));
+            return true;
+        } catch (DataAccessException exception) {
+            log.warn("评论点赞 DONE 标记写入失败: commentId={}", commentId);
+            return false;
+        }
+    }
+
+    /** DONE 标记写入失败时撤销刚提交的数据库计数，保留 PENDING 供恢复后重试。 */
+    private void rollbackCommittedLike(long commentId, boolean liked) {
+        try {
+            if (liked) {
+                commentMapper.decrementLike(commentId);
+            } else {
+                commentMapper.incrementLike(commentId);
             }
         } catch (DataAccessException exception) {
-            log.warn("评论点赞待确认标记清除失败: commentId={}", commentId);
+            log.warn("评论点赞 DONE 标记失败后回滚计数失败: commentId={}", commentId);
+        }
+    }
+
+    /** 校验 DONE 标记对应的集合成员是否仍然存在；Redis 不可用时拒绝写入。 */
+    private boolean likedMember(long commentId, long userId) {
+        try {
+            return Boolean.TRUE.equals(redis.opsForSet().isMember(
+                    likeSetKey(commentId), Long.toString(userId)));
+        } catch (DataAccessException exception) {
+            throw likeUnavailable();
         }
     }
 
@@ -438,8 +476,8 @@ public class CommentService {
         return "acgbox:web-comment:like-lock:" + commentId + ":" + userId;
     }
 
-    /** 待确认标记：上一次集合切换已发生但数据库计数尚未确认。 */
-    private record PendingLike(boolean liked, String raw) { }
+    /** 待确认/DONE 标记：PENDING 表示待补数据库计数，DONE 表示计数已成功。 */
+    private record PendingLike(boolean liked, boolean done, String raw) { }
 
     private AdminCommentVO adminView(AdminRow row) {
         return new AdminCommentVO(row.id().toString(), row.authorId().toString(), row.targetType(),

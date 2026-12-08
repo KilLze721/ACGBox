@@ -14,6 +14,7 @@ import org.killze.acgbox.web.mapper.WorkCommentMapper.AdminRow;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.LikeTargetRow;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.PublicRow;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -50,6 +51,7 @@ class CommentServiceTests {
     private WorkCommentMapper commentMapper;
     private StringRedisTemplate redis;
     private ValueOperations<String, String> likeValues;
+    private SetOperations<String, String> likeSet;
     private CommentService service;
 
     @BeforeEach
@@ -67,7 +69,9 @@ class CommentServiceTests {
     @SuppressWarnings("unchecked")
     private void enableLikeLock() {
         likeValues = mock(ValueOperations.class);
+        likeSet = mock(SetOperations.class);
         when(redis.opsForValue()).thenReturn(likeValues);
+        when(redis.opsForSet()).thenReturn(likeSet);
         when(likeValues.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
     }
 
@@ -393,6 +397,40 @@ class CommentServiceTests {
         verify(commentMapper).decrementLike(9L);
         verify(redis, never()).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
                 anyList(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void shouldNotIncrementAgainWhenDoneMarkerRemains() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(likeValues.get(anyString())).thenReturn("DONE|old-token|1");
+        when(likeSet.isMember(anyString(), anyString())).thenReturn(true);
+        when(commentMapper.selectLikeCount(9L)).thenReturn(1);
+
+        CommentLikeVO result = service.setLike(1L, 9L, true);
+
+        assertEquals(1, result.likeCount());
+        assertTrue(result.likedByMe());
+        verify(commentMapper, never()).incrementLike(anyLong());
+        verify(redis, never()).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void shouldReLikeAfterSetLossEvenWhenDoneMarkerRemains() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(likeValues.get(anyString())).thenReturn("DONE|old-token|1");
+        when(likeSet.isMember(anyString(), anyString())).thenReturn(false);
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
+                anyString(), anyString(), anyString(), anyString())).thenReturn(1L);
+        when(commentMapper.incrementLike(9L)).thenReturn(2);
+
+        CommentLikeVO result = service.setLike(1L, 9L, true);
+
+        assertEquals(2, result.likeCount());
+        assertTrue(result.likedByMe());
+        verify(commentMapper).incrementLike(9L);
     }
 
     @Test
