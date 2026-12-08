@@ -49,6 +49,7 @@ class CommentServiceTests {
     private PublicCatalogMapper catalogMapper;
     private WorkCommentMapper commentMapper;
     private StringRedisTemplate redis;
+    private ValueOperations<String, String> likeValues;
     private CommentService service;
 
     @BeforeEach
@@ -65,9 +66,9 @@ class CommentServiceTests {
     /** 点赞路径需要可用的短锁；单独启用，避免影响游客/隐藏作品不访问 Redis 的断言。 */
     @SuppressWarnings("unchecked")
     private void enableLikeLock() {
-        ValueOperations<String, String> values = mock(ValueOperations.class);
-        when(redis.opsForValue()).thenReturn(values);
-        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        likeValues = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(likeValues);
+        when(likeValues.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
     }
 
     @Test
@@ -271,7 +272,7 @@ class CommentServiceTests {
         enableLikeLock();
         when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
-                anyString(), anyString(), anyString())).thenReturn(1L, 0L);
+                anyString(), anyString(), anyString(), anyString())).thenReturn(1L, 0L);
         when(commentMapper.incrementLike(9L)).thenReturn(3);
         when(commentMapper.selectLikeCount(9L)).thenReturn(3);
 
@@ -291,7 +292,7 @@ class CommentServiceTests {
         enableLikeLock();
         when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
-                anyString(), anyString(), anyString())).thenReturn(1L);
+                anyString(), anyString(), anyString(), anyString())).thenReturn(1L);
         when(commentMapper.decrementLike(9L)).thenReturn(0);
 
         CommentLikeVO result = service.setLike(1L, 9L, false);
@@ -306,14 +307,16 @@ class CommentServiceTests {
         enableLikeLock();
         when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(),
-                anyString(), anyString(), anyString())).thenReturn(1L);
+                anyString(), anyString(), anyString(), anyString())).thenReturn(1L);
         when(commentMapper.incrementLike(9L)).thenThrow(new DataAccessResourceFailureException("offline"));
 
         BusinessException error = assertThrows(BusinessException.class,
                 () -> service.setLike(1L, 9L, true));
 
         assertEquals("点赞服务暂不可用，请稍后重试", error.getMessage());
-        verify(redis, times(2)).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+        verify(redis).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString(), anyString());
+        verify(redis).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
                 anyList(), anyString(), anyString(), anyString());
     }
 
@@ -354,6 +357,42 @@ class CommentServiceTests {
 
         assertEquals("点赞服务暂不可用，请稍后重试", error.getMessage());
         verifyNoInteractions(commentMapper);
+    }
+
+    @Test
+    void shouldResolvePendingLikeWithoutTogglingAgain() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(likeValues.get(anyString())).thenReturn("old-token|1");
+        when(commentMapper.incrementLike(9L)).thenReturn(1);
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
+                .thenReturn(1L);
+
+        CommentLikeVO result = service.setLike(1L, 9L, true);
+
+        assertEquals(1, result.likeCount());
+        assertTrue(result.likedByMe());
+        verify(commentMapper).incrementLike(9L);
+        verify(redis, never()).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void shouldResolvePendingUnlikeWithoutTogglingAgain() {
+        enableLikeLock();
+        when(commentMapper.selectLikeTarget(9L)).thenReturn(new LikeTargetRow("ANIME", 7L));
+        when(likeValues.get(anyString())).thenReturn("old-token|0");
+        when(commentMapper.decrementLike(9L)).thenReturn(0);
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
+                .thenReturn(1L);
+
+        CommentLikeVO result = service.setLike(1L, 9L, false);
+
+        assertEquals(0, result.likeCount());
+        assertEquals(false, result.likedByMe());
+        verify(commentMapper).decrementLike(9L);
+        verify(redis, never()).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
