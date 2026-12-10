@@ -50,23 +50,12 @@ final class CommentRequests {
         return value;
     }
 
-    /** 管理端可选作品 ID，空值表示不筛选。 */
-    static Long optionalTargetId(String value) {
+    /** 管理端可选作品名称，空值表示不筛选；去除两端空白后按包含匹配。 */
+    static String optionalTargetName(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
-        if (!value.matches("[0-9]+")) {
-            throw new BusinessException("targetId 必须为有效的作品 ID");
-        }
-        try {
-            long id = Long.parseLong(value);
-            if (id < 1 || id > Integer.MAX_VALUE) {
-                throw new BusinessException("targetId 必须为有效的作品 ID");
-            }
-            return id;
-        } catch (NumberFormatException exception) {
-            throw new BusinessException("targetId 必须为有效的作品 ID");
-        }
+        return value.strip();
     }
 
     /** 管理端可选可见性，空值由服务层按 VISIBLE 处理。 */

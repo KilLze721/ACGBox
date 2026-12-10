@@ -2573,7 +2573,7 @@ Authorization: Bearer <token>
 ### 19.1 评论分页
 
 ```http
-GET /admin/comments?page=1&targetType=ANIME&targetId=7&visibility=VISIBLE
+GET /admin/comments?page=1&targetType=ANIME&targetName=动画&visibility=VISIBLE
 Authorization: Bearer <token>
 ```
 
@@ -2581,14 +2581,14 @@ Authorization: Bearer <token>
 | --- | --- |
 | page | 可选；从 1 开始，省略为 1，只接受正整数 |
 | targetType | 可选；`ANIME` 或 `BOOK`，省略不按类型筛选 |
-| targetId | 可选；作品正整数 ID，省略不按作品筛选 |
+| targetName | 可选；作品名称，去除两端空白后按不区分大小写的包含匹配；省略不按名称筛选 |
 | visibility | 可选；`VISIBLE` 或 `HIDDEN`，省略默认只查 `VISIBLE` |
 
 ```json
 {
   "code": 200, "message": "操作成功",
   "data": {
-    "rows": [{"id": "9007199254740993", "authorId": "1", "targetType": "ANIME", "targetId": 7,
+    "rows": [{"id": "9007199254740993", "targetType": "ANIME", "targetName": "动画七",
               "visibility": "VISIBLE", "username": "box_0001", "nickname": "昵称",
               "avatarUrl": "https://img.example.invalid/1.png", "content": "第一行\n第二行",
               "createdAt": "2026-12-07T10:00:00"}],
@@ -2597,9 +2597,9 @@ Authorization: Bearer <token>
 }
 ```
 
-- 每页固定 20 条，按 `createdAt` 倒序，同一时间按评论 ID 降序；`id`、`authorId` 用十进制字符串返回 bigint。
-- 行内包含公开行字段，并增加 `targetType`、`targetId`、`visibility`；不返回邮箱、角色。
-- 默认 `visibility=VISIBLE`，便于直接处理可见评论；传 `HIDDEN` 可查看已隐藏记录。`targetType`、`targetId` 可单独或组合筛选，动画和书籍相同数字 ID 分开统计。
+- 每页固定 20 条，按 `createdAt` 倒序，同一时间按评论 ID 降序；`id` 用十进制字符串返回 bigint。
+- 行内包含评论 `id`、作品类型与名称、可见性、作者 `username`/`nickname`、头像、内容和时间；不返回作者 ID、作品 ID、邮箱或角色。
+- 默认 `visibility=VISIBLE`，便于直接处理可见评论；传 `HIDDEN` 可查看已隐藏记录。`targetType`、`targetName` 可单独或组合筛选，名称使用包含匹配，动画和书籍相同数字 ID 分开统计。
 - 管理端列表包含隐藏作品下的评论；公开列表只在作品公开时读取。作者已删除的评论被物理删除，不会出现在任何列表。
 - 分页包装字段为 `rows`、`total`、`page`、`pageSize`、`totalPages`，与公开评论一致，不使用 `PageVO` 的 `pageNum/pages`。
 

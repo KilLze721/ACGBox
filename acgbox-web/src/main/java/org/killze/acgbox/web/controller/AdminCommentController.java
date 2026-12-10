@@ -29,11 +29,11 @@ public class AdminCommentController {
     @GetMapping
     public Result<CommentPageVO<AdminCommentVO>> list(@RequestParam(required = false) String page,
                                                       @RequestParam(required = false) String targetType,
-                                                      @RequestParam(required = false) String targetId,
+                                                      @RequestParam(required = false) String targetName,
                                                       @RequestParam(required = false) String visibility) {
         return Result.success(commentService.adminComments(CollectionRequests.page(page),
                 CommentRequests.optionalTargetType(targetType),
-                CommentRequests.optionalTargetId(targetId),
+                CommentRequests.optionalTargetName(targetName),
                 CommentRequests.visibility(visibility)));
     }
 

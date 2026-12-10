@@ -237,13 +237,13 @@ class CommentServiceIntegrationTests {
         CommentPageVO<WebCommentVO> afterHide = service.publicComments(CatalogTarget.of("ANIME", 7L), 1);
         assertEquals(1L, afterHide.total(), "隐藏后公开总数同步减少");
         assertEquals(second.id(), afterHide.rows().getFirst().id());
-        assertEquals(1L, service.adminComments(1, "ANIME", 7L, "VISIBLE").total());
-        assertEquals(1L, service.adminComments(1, "ANIME", 7L, "HIDDEN").total());
+        assertEquals(1L, service.adminComments(1, "ANIME", "动画7", "VISIBLE").total());
+        assertEquals(1L, service.adminComments(1, "ANIME", "动画7", "HIDDEN").total());
 
         service.deleteOwn(2L, Long.parseLong(second.id()));
         assertEquals(0L, service.publicComments(CatalogTarget.of("ANIME", 7L), 1).total());
-        assertEquals(0L, service.adminComments(1, "ANIME", 7L, null).total());
-        assertEquals(1L, service.adminComments(1, "ANIME", 7L, "HIDDEN").total());
+        assertEquals(0L, service.adminComments(1, "ANIME", "动画7", null).total());
+        assertEquals(1L, service.adminComments(1, "ANIME", "动画7", "HIDDEN").total());
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM work_comment WHERE id = ?",
                 Integer.class, Long.parseLong(second.id())));
     }
@@ -307,19 +307,23 @@ class CommentServiceIntegrationTests {
 
     @Test
     void shouldFilterAdminByTypeTargetAndVisibility() {
-        WebCommentVO anime7 = service.create(1L, CatalogTarget.of("ANIME", 7L), "动画 7");
-        WebCommentVO book7 = service.create(2L, CatalogTarget.of("BOOK", 7L), "书籍 7");
+        WebCommentVO anime7 = service.create(1L, CatalogTarget.of("ANIME", 7L), "动画7");
+        WebCommentVO book7 = service.create(2L, CatalogTarget.of("BOOK", 7L), "书籍7");
         WebCommentVO anime8 = service.create(1L, CatalogTarget.of("ANIME", 8L), "动画 8");
         service.hide(Long.parseLong(anime8.id()));
 
         assertEquals(2L, service.adminComments(1, null, null, null).total());
         assertEquals(1L, service.adminComments(1, "ANIME", null, null).total());
-        assertEquals(1L, service.adminComments(1, "BOOK", 7L, null).total());
-        assertEquals(1L, service.adminComments(1, "ANIME", 7L, "VISIBLE").total());
+        assertEquals(1L, service.adminComments(1, "BOOK", "书籍7", null).total());
+        assertEquals(1L, service.adminComments(1, "ANIME", "动画7", "VISIBLE").total());
+        assertEquals(1L, service.adminComments(1, "ANIME", "动画", "VISIBLE").total());
         assertEquals(1L, service.adminComments(1, "ANIME", null, "VISIBLE").total());
         assertEquals(1L, service.adminComments(1, "ANIME", null, "HIDDEN").total());
-        assertEquals("BOOK", service.adminComments(1, null, null, "VISIBLE").rows().stream()
-                .filter(row -> row.id().equals(book7.id())).findFirst().orElseThrow().targetType());
+        var bookRow = service.adminComments(1, null, null, "VISIBLE").rows().stream()
+                .filter(row -> row.id().equals(book7.id())).findFirst().orElseThrow();
+        assertEquals("BOOK", bookRow.targetType());
+        assertEquals("书籍7", bookRow.targetName());
+        assertEquals("box_0002", bookRow.username());
         assertFalse(service.adminComments(1, null, null, "VISIBLE").rows().stream()
                 .anyMatch(row -> row.id().equals(anime8.id())));
         assertEquals(1L, service.publicComments(CatalogTarget.of("ANIME", 7L), 1).total());

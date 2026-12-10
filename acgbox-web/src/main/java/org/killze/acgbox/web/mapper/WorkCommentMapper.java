@@ -27,13 +27,15 @@ public interface WorkCommentMapper {
     /** 与公开分页相同条件的总数。 */
     long countPublic(@Param("targetType") String targetType, @Param("targetId") long targetId);
 
-    /** 管理端分页，可见性必填，作品类型和 ID 可选。 */
-    List<AdminRow> selectAdminPage(@Param("targetType") String targetType, @Param("targetId") Long targetId,
+    /** 管理端分页，可见性必填，作品类型和作品名称可选。 */
+    List<AdminRow> selectAdminPage(@Param("targetType") String targetType,
+                                   @Param("targetName") String targetName,
                                    @Param("visibility") String visibility,
                                    @Param("limit") int limit, @Param("offset") long offset);
 
     /** 与管理端分页相同条件的总数。 */
-    long countAdmin(@Param("targetType") String targetType, @Param("targetId") Long targetId,
+    long countAdmin(@Param("targetType") String targetType,
+                    @Param("targetName") String targetName,
                     @Param("visibility") String visibility);
 
     /** 隐藏评论，保留记录；不存在时影响行数为 0。 */
@@ -58,8 +60,8 @@ public interface WorkCommentMapper {
     record PublicRow(Long id, Long authorId, String username, String nickname, String avatarUrl,
                      String content, LocalDateTime createdAt, int likeCount) { }
 
-    /** 管理端行投影，额外包含作品定位和可见性。 */
-    record AdminRow(Long id, Long authorId, String targetType, Long targetId, String visibility,
+    /** 管理端行投影，额外包含作品名称和可见性。 */
+    record AdminRow(Long id, String targetType, String targetName, String visibility,
                     String username, String nickname, String avatarUrl, String content,
                     LocalDateTime createdAt) { }
 

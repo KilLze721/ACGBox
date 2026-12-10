@@ -264,20 +264,24 @@ class CommentControllerTests {
 
     @Test
     void shouldPassAdminFilters() throws Exception {
-        AdminCommentVO row = new AdminCommentVO("9", "1", "BOOK", 3L, "HIDDEN",
-                "box_0001", null, null, "内容", CREATED);
-        when(commentService.adminComments(2, "BOOK", 3L, "HIDDEN"))
+        AdminCommentVO row = new AdminCommentVO("9", "BOOK", "书籍三", "HIDDEN",
+                "box_0001", "昵称", null, "内容", CREATED);
+        when(commentService.adminComments(2, "BOOK", "书籍三", "HIDDEN"))
                 .thenReturn(new CommentPageVO<>(List.of(row), 1L, 2, 20, 1));
 
         mockMvc.perform(get(ADMIN).param("page", "2").param("targetType", "BOOK")
-                        .param("targetId", "3").param("visibility", "HIDDEN")
+                        .param("targetName", "书籍三").param("visibility", "HIDDEN")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + managementToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.rows[0].targetType").value("BOOK"))
-                .andExpect(jsonPath("$.data.rows[0].targetId").value(3))
-                .andExpect(jsonPath("$.data.rows[0].visibility").value("HIDDEN"));
+                .andExpect(jsonPath("$.data.rows[0].targetName").value("书籍三"))
+                .andExpect(jsonPath("$.data.rows[0].username").value("box_0001"))
+                .andExpect(jsonPath("$.data.rows[0].nickname").value("昵称"))
+                .andExpect(jsonPath("$.data.rows[0].visibility").value("HIDDEN"))
+                .andExpect(jsonPath("$.data.rows[0].authorId").doesNotExist())
+                .andExpect(jsonPath("$.data.rows[0].targetId").doesNotExist());
 
-        verify(commentService).adminComments(2, "BOOK", 3L, "HIDDEN");
+        verify(commentService).adminComments(2, "BOOK", "书籍三", "HIDDEN");
     }
 
     @Test

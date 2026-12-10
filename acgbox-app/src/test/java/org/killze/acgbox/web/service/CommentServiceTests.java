@@ -233,7 +233,7 @@ class CommentServiceTests {
 
     @Test
     void shouldMapAdminPageAndDefaultToVisible() {
-        AdminRow row = new AdminRow(9007199254740993L, 1L, "ANIME", 7L, "VISIBLE",
+        AdminRow row = new AdminRow(9007199254740993L, "ANIME", "动画七", "VISIBLE",
                 "box_0001", null, null, "内容", CREATED);
         when(commentMapper.countAdmin(null, null, "VISIBLE")).thenReturn(1L);
         when(commentMapper.selectAdminPage(null, null, "VISIBLE", 20, 0L)).thenReturn(List.of(row));
@@ -242,21 +242,22 @@ class CommentServiceTests {
 
         assertEquals("9007199254740993", page.rows().getFirst().id());
         assertEquals("ANIME", page.rows().getFirst().targetType());
-        assertEquals(7L, page.rows().getFirst().targetId());
+        assertEquals("动画七", page.rows().getFirst().targetName());
         assertEquals("VISIBLE", page.rows().getFirst().visibility());
+        assertEquals("box_0001", page.rows().getFirst().username());
         assertEquals(1, page.totalPages());
         verify(commentMapper).countAdmin(null, null, "VISIBLE");
     }
 
     @Test
-    void shouldFilterAdminPageByTypeTargetAndHiddenVisibility() {
-        when(commentMapper.countAdmin("BOOK", 3L, "HIDDEN")).thenReturn(0L);
-        when(commentMapper.selectAdminPage("BOOK", 3L, "HIDDEN", 20, 20L)).thenReturn(List.of());
+    void shouldFilterAdminPageByTypeNameAndHiddenVisibility() {
+        when(commentMapper.countAdmin("BOOK", "书籍七", "HIDDEN")).thenReturn(0L);
+        when(commentMapper.selectAdminPage("BOOK", "书籍七", "HIDDEN", 20, 20L)).thenReturn(List.of());
 
-        service.adminComments(2, "BOOK", 3L, "HIDDEN");
+        service.adminComments(2, "BOOK", "书籍七", "HIDDEN");
 
-        verify(commentMapper).countAdmin("BOOK", 3L, "HIDDEN");
-        verify(commentMapper).selectAdminPage("BOOK", 3L, "HIDDEN", 20, 20L);
+        verify(commentMapper).countAdmin("BOOK", "书籍七", "HIDDEN");
+        verify(commentMapper).selectAdminPage("BOOK", "书籍七", "HIDDEN", 20, 20L);
     }
 
     @Test
@@ -267,9 +268,6 @@ class CommentServiceTests {
         assertEquals("targetType 必须为 ANIME 或 BOOK",
                 assertThrows(BusinessException.class,
                         () -> service.adminComments(1, "MANGA", null, null)).getMessage());
-        assertEquals("targetId 必须为有效的作品 ID",
-                assertThrows(BusinessException.class,
-                        () -> service.adminComments(1, null, 0L, null)).getMessage());
     }
 
     @Test

@@ -319,9 +319,9 @@ public class CommentServiceImpl implements CommentService {
         return current;
     }
 
-    /** 管理端分页，默认只看可见评论；可按作品和可见性筛选。 */
+    /** 管理端分页，默认只看可见评论；可按作品名称和可见性筛选。 */
     @Override
-    public CommentPageVO<AdminCommentVO> adminComments(int page, String targetType, Long targetId,
+    public CommentPageVO<AdminCommentVO> adminComments(int page, String targetType, String targetName,
                                                        String visibility) {
         validatePage(page);
         String actualVisibility = visibility == null || visibility.isBlank() ? VISIBLE : visibility;
@@ -332,12 +332,10 @@ public class CommentServiceImpl implements CommentService {
                 && !"ANIME".equals(targetType) && !"BOOK".equals(targetType)) {
             throw new BusinessException("targetType 必须为 ANIME 或 BOOK");
         }
-        if (targetId != null && (targetId < 1 || targetId > Integer.MAX_VALUE)) {
-            throw new BusinessException("targetId 必须为有效的作品 ID");
-        }
         String actualType = targetType == null || targetType.isBlank() ? null : targetType;
-        long total = commentMapper.countAdmin(actualType, targetId, actualVisibility);
-        List<AdminCommentVO> rows = commentMapper.selectAdminPage(actualType, targetId, actualVisibility,
+        String actualName = targetName == null || targetName.isBlank() ? null : targetName.strip();
+        long total = commentMapper.countAdmin(actualType, actualName, actualVisibility);
+        List<AdminCommentVO> rows = commentMapper.selectAdminPage(actualType, actualName, actualVisibility,
                         PAGE_SIZE, offset(page))
                 .stream().map(this::adminView).toList();
         return new CommentPageVO<>(rows, total, page, PAGE_SIZE, totalPages(total));
@@ -501,8 +499,7 @@ public class CommentServiceImpl implements CommentService {
     private record PendingLike(boolean liked, boolean done, String raw) { }
 
     private AdminCommentVO adminView(AdminRow row) {
-        return new AdminCommentVO(row.id().toString(), row.authorId().toString(), row.targetType(),
-                row.targetId(), row.visibility(), row.username(), row.nickname(), row.avatarUrl(),
-                row.content(), row.createdAt());
+        return new AdminCommentVO(row.id().toString(), row.targetType(), row.targetName(), row.visibility(),
+                row.username(), row.nickname(), row.avatarUrl(), row.content(), row.createdAt());
     }
 }

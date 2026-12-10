@@ -21,7 +21,7 @@ public interface CommentService {
 
     CommentLikeVO setLike(long userId, long commentId, boolean liked);
 
-    CommentPageVO<AdminCommentVO> adminComments(int page, String targetType, Long targetId, String visibility);
+    CommentPageVO<AdminCommentVO> adminComments(int page, String targetType, String targetName, String visibility);
 
     void hide(long commentId);
 }

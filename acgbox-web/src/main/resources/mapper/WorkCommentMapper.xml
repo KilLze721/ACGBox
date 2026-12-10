@@ -13,6 +13,16 @@
         FROM work_comment c
         JOIN user_account a ON a.id = c.author_id
         LEFT JOIN user_profile p ON p.user_id = c.author_id
+        LEFT JOIN anime an ON c.target_type = 'ANIME' AND an.id = c.target_id
+        LEFT JOIN book b ON c.target_type = 'BOOK' AND b.id = c.target_id
+    </sql>
+
+    <sql id="adminWhere">
+        WHERE c.visibility = #{visibility}
+        <if test="targetType != null">AND c.target_type = #{targetType}</if>
+        <if test="targetName != null">
+            AND POSITION(LOWER(#{targetName}) IN LOWER(COALESCE(an.name, b.name))) &gt; 0
+        </if>
     </sql>
 
     <sql id="publicWhere">
@@ -47,12 +57,10 @@
     </select>
 
     <select id="selectAdminPage" resultType="org.killze.acgbox.web.mapper.WorkCommentMapper$AdminRow">
-        SELECT c.id, c.author_id, c.target_type, c.target_id, c.visibility,
+        SELECT c.id, c.target_type, COALESCE(an.name, b.name) AS target_name, c.visibility,
                a.username, p.nickname, p.avatar_url, c.content, c.created_at
         <include refid="adminJoin"/>
-        WHERE c.visibility = #{visibility}
-        <if test="targetType != null">AND c.target_type = #{targetType}</if>
-        <if test="targetId != null">AND c.target_id = #{targetId}</if>
+        <include refid="adminWhere"/>
         ORDER BY c.created_at DESC, c.id DESC
         LIMIT #{limit} OFFSET #{offset}
     </select>
@@ -60,9 +68,7 @@
     <select id="countAdmin" resultType="long">
         SELECT COUNT(*)
         <include refid="adminJoin"/>
-        WHERE c.visibility = #{visibility}
-        <if test="targetType != null">AND c.target_type = #{targetType}</if>
-        <if test="targetId != null">AND c.target_id = #{targetId}</if>
+        <include refid="adminWhere"/>
     </select>
 
     <update id="hide">
