@@ -1,6 +1,8 @@
 package org.killze.acgbox.service.impl;
 
 import org.killze.acgbox.config.WebCaptchaProperties;
+import org.killze.acgbox.service.WebCaptchaService;
+import org.killze.acgbox.service.WebCaptchaService.Action;
 import org.killze.acgbox.exception.WebAuthException;
 import org.killze.acgbox.vo.web.WebCaptchaConfigVO;
 import org.killze.acgbox.dto.web.WebCaptchaVerifyDTO;
@@ -28,7 +30,7 @@ import java.util.function.Supplier;
 
 /** 公开站服务端验票以及按精确邮箱记录密码挑战状态。 */
 @Service
-public class WebCaptchaService {
+public class WebCaptchaServiceImpl implements WebCaptchaService {
     private static final String PREFIX = "acgbox:web-auth:captcha:";
     private static final Duration TICKET_TTL = Duration.ofSeconds(120);
     private static final Duration IMAGE_TTL = Duration.ofSeconds(120);
@@ -53,26 +55,26 @@ public class WebCaptchaService {
     private final SecureRandom random = new SecureRandom();
     private final JsonMapper json = JsonMapper.builder().build();
 
-    public WebCaptchaService(WebCaptchaProperties properties, TianaiSliderCaptcha slider, StringRedisTemplate redis) {
+    public WebCaptchaServiceImpl(WebCaptchaProperties properties, TianaiSliderCaptcha slider, StringRedisTemplate redis) {
         this.properties = properties;
         this.slider = slider;
         this.redis = redis;
     }
 
-    /** 场景由端点固定选择，不能由客户端指定。 */
-    public enum Action { REGISTER_CODE, LOGIN_CODE, PASSWORD_RETRY, LOGIN_CODE_RETRY, REGISTER_CODE_RETRY }
-
     /** 配置入口只公布开关，不发放挑战。 */
+    @Override
     public WebCaptchaConfigVO config() {
         return new WebCaptchaConfigVO(properties.isEnabled());
     }
 
     /** 密码登录耗时日志使用，标明当前是否执行人机验证相关步骤。 */
+    @Override
     public boolean enabled() {
         return properties.isEnabled();
     }
 
     /** 生成滑块，并把用途和校验数据一起写入 Redis。 */
+    @Override
     public WebCaptchaChallengeVO challenge(String scene) {
         requireEnabled();
         Action action = switch (scene == null ? "" : scene) {
@@ -91,6 +93,7 @@ public class WebCaptchaService {
     }
 
     /** 每张挑战仅可校验一次；并发提交只有一个请求取到服务端答案。 */
+    @Override
     public WebCaptchaTicketVO exchange(WebCaptchaVerifyDTO request) {
         requireEnabled();
         if (request == null || !isToken(request.id()) || request.data() == null) throw WebAuthException.invalidCaptcha();
@@ -110,6 +113,7 @@ public class WebCaptchaService {
     }
 
     /** 仅匹配用途的业务票据会被原子消费，旧验证码服务的票据不可用。 */
+    @Override
     public void verify(Action action, String ticket) {
         if (!properties.isEnabled()) return;
         if (!StringUtils.hasText(ticket)) {
@@ -126,23 +130,27 @@ public class WebCaptchaService {
     }
 
     /** 密码校验失败后，仅后续提交要求滑块。 */
+    @Override
     public <T> T passwordAttempt(String email, String ticket, Supplier<T> authenticate) {
         return passwordAttempt(email, ticket, authenticate, PasswordLoginTiming.disabled());
     }
 
     /** 密码登录专用入口，额外记录锁、失败标记和账号密码校验的分段耗时。 */
+    @Override
     public <T> T passwordAttempt(String email, String ticket, Supplier<T> authenticate,
                                  PasswordLoginTiming timing) {
         return protectedAttempt(email, ticket, "password:", Action.PASSWORD_RETRY, authenticate, timing);
     }
 
     /** 邮箱验证码登录的重试状态与发码、密码登录分开。 */
+    @Override
     public <T> T emailCodeAttempt(String email, String ticket, Supplier<T> authenticate) {
         return protectedAttempt(email, ticket, "email-code:", Action.LOGIN_CODE_RETRY, authenticate,
                 PasswordLoginTiming.disabled());
     }
 
     /** 注册验码失败后的滑块票据不与注册发码或验证码登录互用。 */
+    @Override
     public <T> T registerAttempt(String email, String ticket, Supplier<T> register) {
         return protectedAttempt(email, ticket, "register-code:", Action.REGISTER_CODE_RETRY, register,
                 PasswordLoginTiming.disabled());

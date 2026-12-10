@@ -2,7 +2,7 @@ package org.killze.acgbox.controller;
 
 import org.killze.acgbox.dto.web.WebCaptchaVerifyDTO;
 import org.killze.acgbox.result.Result;
-import org.killze.acgbox.service.impl.WebCaptchaService;
+import org.killze.acgbox.service.WebCaptchaService;
 import org.killze.acgbox.vo.web.WebCaptchaConfigVO;
 import org.killze.acgbox.vo.web.WebCaptchaChallengeVO;
 import org.killze.acgbox.vo.web.WebCaptchaTicketVO;

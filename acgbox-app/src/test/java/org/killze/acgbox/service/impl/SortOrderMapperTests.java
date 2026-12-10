@@ -1512,7 +1512,7 @@ class SortOrderMapperTests {
         ReflectionTestUtils.setField(adaptationService, "adaptationTypeMapper", session.getMapper(AdaptationTypeMapper.class));
         var broadcastService = new BroadcastTypeServiceImpl();
         ReflectionTestUtils.setField(broadcastService, "broadcastTypeMapper", session.getMapper(BroadcastTypeMapper.class));
-        var controller = new org.killze.acgbox.web.controller.PublicCatalogController(new org.killze.acgbox.web.service.PublicCatalogService(
+        var controller = new org.killze.acgbox.web.controller.PublicCatalogController(new org.killze.acgbox.web.service.impl.PublicCatalogServiceImpl(
                 session.getMapper(org.killze.acgbox.web.mapper.PublicCatalogMapper.class), session.getMapper(AliasMapper.class),
                 session.getMapper(TagRelationMapper.class), session.getMapper(TagMapper.class), adaptationService, broadcastService,
                 bookTypeService(), org.mockito.Mockito.mock(org.killze.acgbox.web.mapper.UserCollectionMapper.class),

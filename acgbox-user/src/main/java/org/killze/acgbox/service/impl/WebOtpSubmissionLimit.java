@@ -36,13 +36,13 @@ public class WebOtpSubmissionLimit {
 
     /** 被拦截的请求不续期，Redis 不可用时不继续验码。 */
     public void check(String source) {
-        String key = "acgbox:web-auth:otp:source:" + WebCaptchaService.digest(source);
+        String key = "acgbox:web-auth:otp:source:" + WebCaptchaServiceImpl.digest(source);
         applyLimit(key, limit, windowSeconds, false);
     }
 
     /** 取图和滑块校验共享来源额度，但不占用邮件 OTP 的提交额度。 */
     public void checkCaptcha(String source) {
-        String key = "acgbox:web-auth:captcha:source:" + WebCaptchaService.digest(source);
+        String key = "acgbox:web-auth:captcha:source:" + WebCaptchaServiceImpl.digest(source);
         applyLimit(key, 20, 60L, true);
     }
 

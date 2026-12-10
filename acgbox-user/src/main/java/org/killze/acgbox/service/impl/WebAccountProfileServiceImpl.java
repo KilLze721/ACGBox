@@ -7,6 +7,7 @@ import org.killze.acgbox.entity.user.UserProfile;
 import org.killze.acgbox.exception.BusinessException;
 import org.killze.acgbox.mapper.UserAccountMapper;
 import org.killze.acgbox.mapper.UserProfileMapper;
+import org.killze.acgbox.service.WebAccountProfileService;
 import org.killze.acgbox.service.impl.ProfileAvatarStorage.UploadedAvatar;
 import org.killze.acgbox.vo.web.WebAccountProfileVO;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
@@ -19,14 +20,14 @@ import org.springframework.web.multipart.MultipartFile;
 
 /** 读取和更新当前账号自己的显示资料，不改账号、安全状态或令牌。 */
 @Service
-public class WebAccountProfileService {
+public class WebAccountProfileServiceImpl implements WebAccountProfileService {
     private final UserAccountMapper accounts;
     private final UserProfileMapper profiles;
     private final ProfileAvatarStorage avatars;
     private final TransactionTemplate transaction;
 
-    public WebAccountProfileService(UserAccountMapper accounts, UserProfileMapper profiles,
-                                    ProfileAvatarStorage avatars, PlatformTransactionManager manager) {
+    public WebAccountProfileServiceImpl(UserAccountMapper accounts, UserProfileMapper profiles,
+                                        ProfileAvatarStorage avatars, PlatformTransactionManager manager) {
         this.accounts = accounts;
         this.profiles = profiles;
         this.avatars = avatars;
@@ -34,18 +35,21 @@ public class WebAccountProfileService {
     }
 
     /** 没有资料行时只返回默认值，不写数据库。 */
+    @Override
     public WebAccountProfileVO get(Long userId, long version) {
         var account = activeAccount(userId, version, false);
         return view(account, profiles.selectById(userId));
     }
 
     /** 没有资料行的账号默认私密，读取不补建记录。 */
+    @Override
     public boolean getCollectionVisibility(Long userId, long version) {
         activeAccount(userId, version, false);
         return Boolean.TRUE.equals(profiles.selectCollectionPublic(userId));
     }
 
     /** 锁定当前有效账号后原子保存开关，和修改资料使用同一并发规则。 */
+    @Override
     public void saveCollectionVisibility(Long userId, long version, boolean collectionPublic) {
         transaction.executeWithoutResult(status -> {
             activeAccount(userId, version, true);
@@ -54,6 +58,7 @@ public class WebAccountProfileService {
     }
 
     /** 先上传新头像再写资料；数据库确认回滚时只回收本次新文件。 */
+    @Override
     public WebAccountProfileVO save(Long userId, long version, WebAccountProfileDTO dto, MultipartFile avatar) {
         String nickname = text(dto.nickname(), "昵称", 20, true);
         String bio = text(dto.bio(), "简介", 160, false);

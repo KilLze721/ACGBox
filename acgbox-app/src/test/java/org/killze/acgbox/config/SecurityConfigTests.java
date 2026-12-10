@@ -23,7 +23,8 @@ import org.killze.acgbox.mapper.UserProfileMapper;
 import org.killze.acgbox.controller.WebAccountProfileController;
 import org.killze.acgbox.exception.GlobalExceptionHandler;
 import org.killze.acgbox.service.impl.ProfileAvatarStorage;
-import org.killze.acgbox.service.impl.WebAccountProfileService;
+import org.killze.acgbox.service.WebAccountProfileService;
+import org.killze.acgbox.service.impl.WebAccountProfileServiceImpl;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestComponent;
@@ -105,7 +106,7 @@ class SecurityConfigTests {
     private org.killze.acgbox.service.impl.DataTransferServiceImpl dataTransferService;
 
     @MockitoBean
-    private org.killze.acgbox.service.impl.DataQualityServiceImpl dataQualityService;
+    private org.killze.acgbox.service.DataQualityService dataQualityService;
 
     @MockitoBean
     private org.killze.acgbox.service.SeriesService seriesService;
@@ -688,7 +689,7 @@ class SecurityConfigTests {
         var cos = mock(COSClient.class);
         when(cos.putObject(any(PutObjectRequest.class))).thenReturn(uploadResult());
         var clients = new StaticListableBeanFactory(Map.of("cos", cos)).getBeanProvider(COSClient.class);
-        var service = new WebAccountProfileService(accounts, session.getMapper(UserProfileMapper.class),
+        var service = new WebAccountProfileServiceImpl(accounts, session.getMapper(UserProfileMapper.class),
                 new ProfileAvatarStorage(props, clients), new DataSourceTransactionManager(source));
         doAnswer(call -> service.get(call.getArgument(0), call.getArgument(1)))
                 .when(webAccountProfileService).get(anyLong(), anyLong());

@@ -2,6 +2,7 @@ package org.killze.acgbox.service.impl;
 
 import org.killze.acgbox.dto.content.DataQualityPageDTO;
 import org.killze.acgbox.exception.BusinessException;
+import org.killze.acgbox.service.DataQualityService;
 import org.killze.acgbox.vo.content.DataQualityPageVO;
 import org.killze.acgbox.vo.content.DataQualityPageVO.Issue;
 import org.killze.acgbox.vo.content.DataQualityPageVO.Reference;
@@ -22,7 +23,7 @@ import java.util.List;
 
 /** 实时读取内容资料，不持久化检查结果。 */
 @Service
-public class DataQualityServiceImpl {
+public class DataQualityServiceImpl implements DataQualityService {
     private static final String WHITESPACE = " \t\n\r\f" + (char) 11 + (char) 0xa0 + (char) 0x3000;
     private static final String SQL = """
             WITH named AS (
@@ -140,6 +141,7 @@ public class DataQualityServiceImpl {
         this.jdbc = jdbc;
     }
 
+    @Override
     public DataQualityPageVO pageDataQuality(DataQualityPageDTO dto) {
         String target = dto.getTargetType();
         boolean anime = "ANIME".equals(target);

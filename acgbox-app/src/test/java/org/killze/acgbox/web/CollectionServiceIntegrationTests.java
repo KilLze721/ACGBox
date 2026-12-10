@@ -15,6 +15,7 @@ import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.UserCollectionMapper;
 import org.killze.acgbox.web.service.CatalogTarget;
 import org.killze.acgbox.web.service.CollectionService;
+import org.killze.acgbox.web.service.impl.CollectionServiceImpl;
 import org.killze.acgbox.web.service.RatingCacheService;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
@@ -103,7 +104,7 @@ class CollectionServiceIntegrationTests {
         var session = new SqlSessionTemplate(new SqlSessionFactoryBuilder().build(configuration));
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         when(redis.opsForValue()).thenReturn(mock(org.springframework.data.redis.core.ValueOperations.class));
-        service = new CollectionService(session.getMapper(PublicCatalogMapper.class),
+        service = new CollectionServiceImpl(session.getMapper(PublicCatalogMapper.class),
                 session.getMapper(UserCollectionMapper.class), new RatingCacheService(
                         session.getMapper(UserCollectionMapper.class), redis));
     }

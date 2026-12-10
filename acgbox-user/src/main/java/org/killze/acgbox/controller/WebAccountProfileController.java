@@ -4,7 +4,7 @@ import org.killze.acgbox.dto.web.WebAccountProfileDTO;
 import org.killze.acgbox.exception.BusinessException;
 import org.killze.acgbox.result.Result;
 import org.killze.acgbox.result.ResultCode;
-import org.killze.acgbox.service.impl.WebAccountProfileService;
+import org.killze.acgbox.service.WebAccountProfileService;
 import org.killze.acgbox.vo.web.WebAccountProfileVO;
 import org.killze.acgbox.vo.web.WebCollectionVisibilityVO;
 import org.springframework.http.CacheControl;

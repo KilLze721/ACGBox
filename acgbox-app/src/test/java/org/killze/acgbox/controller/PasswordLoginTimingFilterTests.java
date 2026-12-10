@@ -8,7 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.killze.acgbox.service.impl.PasswordLoginTiming;
-import org.killze.acgbox.service.impl.WebCaptchaService;
+import org.killze.acgbox.service.WebCaptchaService;
 import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;

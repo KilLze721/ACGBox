@@ -10,6 +10,7 @@ import org.killze.acgbox.vo.web.WebPublicProfileVO;
 import org.killze.acgbox.web.mapper.PublicUserMapper;
 import org.killze.acgbox.web.mapper.PublicUserMapper.CollectionListRow;
 import org.killze.acgbox.web.mapper.PublicUserMapper.ProfileRow;
+import org.killze.acgbox.web.service.impl.PublicUserServiceImpl;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -41,7 +42,7 @@ class PublicUserServiceTests {
     @BeforeEach
     void setUp() {
         mapper = mock(PublicUserMapper.class);
-        service = new PublicUserService(mapper);
+        service = new PublicUserServiceImpl(mapper);
     }
 
     @Test

@@ -9,6 +9,7 @@ import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.UserCollectionMapper;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.CollectionRow;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.RatingSummaryRow;
+import org.killze.acgbox.web.service.impl.CollectionServiceImpl;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -43,7 +44,7 @@ class CollectionServiceTests {
         catalogMapper = mock(PublicCatalogMapper.class);
         collectionMapper = mock(UserCollectionMapper.class);
         ratingCache = mock(RatingCacheService.class);
-        service = new CollectionService(catalogMapper, collectionMapper, ratingCache);
+        service = new CollectionServiceImpl(catalogMapper, collectionMapper, ratingCache);
         when(catalogMapper.selectVisibleWorkId(true, 7)).thenReturn(7L);
     }
 

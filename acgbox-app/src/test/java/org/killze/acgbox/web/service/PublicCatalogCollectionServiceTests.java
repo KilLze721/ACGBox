@@ -18,6 +18,7 @@ import org.killze.acgbox.web.mapper.PublicCatalogMapper.WorkRow;
 import org.killze.acgbox.web.mapper.UserCollectionMapper;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.PageStateRow;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.RatingSummaryRow;
+import org.killze.acgbox.web.service.impl.PublicCatalogServiceImpl;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -54,7 +55,7 @@ class PublicCatalogCollectionServiceTests {
         catalogMapper = mock(PublicCatalogMapper.class);
         collectionMapper = mock(UserCollectionMapper.class);
         ratingCache = mock(RatingCacheService.class);
-        service = new PublicCatalogService(catalogMapper, mock(AliasMapper.class),
+        service = new PublicCatalogServiceImpl(catalogMapper, mock(AliasMapper.class),
                 mock(TagRelationMapper.class), mock(TagMapper.class),
                 mock(AdaptationTypeService.class), mock(BroadcastTypeService.class),
                 mock(BookTypeService.class), collectionMapper, ratingCache);

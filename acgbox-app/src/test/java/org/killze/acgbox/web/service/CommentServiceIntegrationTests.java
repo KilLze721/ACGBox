@@ -13,6 +13,7 @@ import org.killze.acgbox.vo.web.CommentPageVO;
 import org.killze.acgbox.vo.web.WebCommentVO;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper;
 import org.killze.acgbox.web.mapper.WorkCommentMapper;
+import org.killze.acgbox.web.service.impl.CommentServiceImpl;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.core.io.FileSystemResource;
@@ -150,7 +151,7 @@ class CommentServiceIntegrationTests {
         redis = mock(StringRedisTemplate.class);
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
                 .thenReturn(0L);
-        service = new CommentService(session.getMapper(PublicCatalogMapper.class),
+        service = new CommentServiceImpl(session.getMapper(PublicCatalogMapper.class),
                 session.getMapper(WorkCommentMapper.class), redis);
         commentMapper = session.getMapper(WorkCommentMapper.class);
     }

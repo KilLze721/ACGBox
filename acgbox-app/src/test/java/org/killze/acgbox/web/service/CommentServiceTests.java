@@ -13,6 +13,7 @@ import org.killze.acgbox.web.mapper.WorkCommentMapper;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.AdminRow;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.LikeTargetRow;
 import org.killze.acgbox.web.mapper.WorkCommentMapper.PublicRow;
+import org.killze.acgbox.web.service.impl.CommentServiceImpl;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -59,7 +60,7 @@ class CommentServiceTests {
         catalogMapper = mock(PublicCatalogMapper.class);
         commentMapper = mock(WorkCommentMapper.class);
         redis = mock(StringRedisTemplate.class);
-        service = new CommentService(catalogMapper, commentMapper, redis);
+        service = new CommentServiceImpl(catalogMapper, commentMapper, redis);
         when(catalogMapper.selectVisibleWorkId(anyBoolean(), anyLong())).thenReturn(1L);
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), anyString()))
                 .thenReturn(0L);

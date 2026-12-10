@@ -25,7 +25,7 @@ import org.killze.acgbox.service.impl.WebLoginServiceImpl;
 import org.killze.acgbox.service.impl.WebRegisterServiceImpl;
 import org.killze.acgbox.service.impl.RegisterAccountWriter;
 import org.killze.acgbox.service.impl.TianaiSliderCaptcha;
-import org.killze.acgbox.service.impl.WebCaptchaService;
+import org.killze.acgbox.service.WebCaptchaService;
 import org.killze.acgbox.service.impl.WebOtpSubmissionLimit;
 import org.killze.acgbox.web.controller.PublicCatalogController;
 import org.killze.acgbox.web.service.PublicCatalogService;
@@ -943,7 +943,7 @@ class WebLoginControllerTests {
             LoginController.class, LoginServiceImpl.class, JwtServiceImpl.class,
             EmailVerificationServiceImpl.class, GlobalExceptionHandler.class,
             WebRegisterController.class, WebRegisterServiceImpl.class, WebCaptchaController.class,
-            WebCaptchaProperties.class, WebCaptchaService.class, TianaiSliderCaptcha.class,
+            WebCaptchaProperties.class, org.killze.acgbox.service.impl.WebCaptchaServiceImpl.class, TianaiSliderCaptcha.class,
             WebOtpSubmissionConfig.class, WebOtpSubmissionLimit.class,
             PublicCatalogController.class, TestController.class})
     static class TestConfig {

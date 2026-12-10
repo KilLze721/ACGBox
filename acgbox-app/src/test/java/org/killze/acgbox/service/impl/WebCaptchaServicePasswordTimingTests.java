@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.killze.acgbox.config.WebCaptchaProperties;
 import org.killze.acgbox.exception.WebAuthException;
+import org.killze.acgbox.service.WebCaptchaService;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -55,7 +56,7 @@ class WebCaptchaServicePasswordTimingTests {
         when(redis.hasKey(anyString())).thenReturn(false);
         when(redis.delete(anyString())).thenReturn(true);
         when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
-        service = new WebCaptchaService(properties, mock(TianaiSliderCaptcha.class), redis);
+        service = new WebCaptchaServiceImpl(properties, mock(TianaiSliderCaptcha.class), redis);
 
         logger = (Logger) LoggerFactory.getLogger(PasswordLoginTiming.class);
         appender = new ListAppender<>();

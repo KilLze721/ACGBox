@@ -15,6 +15,7 @@ import org.killze.acgbox.vo.web.WebCollectionRowVO;
 import org.killze.acgbox.vo.web.WebPublicProfileVO;
 import org.killze.acgbox.web.mapper.PublicUserMapper;
 import org.killze.acgbox.web.service.PublicUserService;
+import org.killze.acgbox.web.service.impl.PublicUserServiceImpl;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.core.io.FileSystemResource;
@@ -109,7 +110,7 @@ class PublicUserCollectionsIntegrationTests {
                     configuration.getSqlFragments()).parse();
         }
         var session = new SqlSessionTemplate(new SqlSessionFactoryBuilder().build(configuration));
-        service = new PublicUserService(session.getMapper(PublicUserMapper.class));
+        service = new PublicUserServiceImpl(session.getMapper(PublicUserMapper.class));
     }
 
     @Test

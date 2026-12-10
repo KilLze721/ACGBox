@@ -2,7 +2,7 @@ package org.killze.acgbox.controller;
 
 import org.killze.acgbox.dto.content.DataQualityPageDTO;
 import org.killze.acgbox.result.Result;
-import org.killze.acgbox.service.impl.DataQualityServiceImpl;
+import org.killze.acgbox.service.DataQualityService;
 import org.killze.acgbox.vo.content.DataQualityPageVO;
 import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,9 +16,9 @@ import java.beans.PropertyEditorSupport;
 @RestController
 @RequestMapping("/data-quality")
 public class DataQualityController {
-    private final DataQualityServiceImpl dataQualityService;
+    private final DataQualityService dataQualityService;
 
-    public DataQualityController(DataQualityServiceImpl dataQualityService) {
+    public DataQualityController(DataQualityService dataQualityService) {
         this.dataQualityService = dataQualityService;
     }
 
