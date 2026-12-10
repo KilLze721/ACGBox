@@ -7,7 +7,7 @@ ACGBox 是一个 ACG 内容后台管理系统，用于管理动画、漫画、�
 - **基础路径**：`http://localhost:8080`
 - **请求格式**：通常为 `application/json`；图片上传接口使用 `multipart/form-data`，详见第十六节。
 - **响应格式**：`application/json`
-- **认证方式**：两个密码登录接口、邮箱登录验证码发送及验证码登录接口允许匿名 POST，其余接口均需在请求头携带 JWT：`Authorization: Bearer <token>`；接口按角色授权，`ADMIN`、`EDITOR` 可访问内容接口与自身账号接口，`/admin/users/**`、`/admin/system/**` 和 `/admin/comments` 仅 `ADMIN` 可访问，详见 [九、认证与鉴权](#九认证与鉴权)
+- **认证方式**：两个密码登录接口、邮箱登录验证码发送及验证码登录接口允许匿名 POST，其余接口均需在请求头携带 JWT：`Authorization: Bearer <token>`；接口按角色授权，`ADMIN`、`EDITOR` 可访问内容接口、评论管理和自身账号接口，`/admin/users/**`、`/admin/system/**` 仅 `ADMIN` 可访问，详见 [九、认证与鉴权](#九认证与鉴权)
 - **启动前置**：数据库口令、JWT 密钥、SMTP 与 Redis 参数都写在仓库外的私有配置文件 `application-secrets.yml` 中，通过 `spring.config.additional-location` 加载；同名系统环境变量或 JVM 参数会覆盖文件值，详见 [9.1](#91-前置配置私有配置与-jwt-密钥)
 
 ---
@@ -2568,7 +2568,7 @@ Authorization: Bearer <token>
 
 ## 十九、评论管理 `/admin/comments`
 
-用于处理公开站动画、书籍详情页的评论。只有 `ADMIN` 可访问，使用既有管理端 JWT；`EDITOR` 和管理端令牌缺失均不能查看或隐藏。评论属于公开站内容，不依赖收藏或个人评分。
+用于处理公开站动画、书籍详情页的评论。`ADMIN` 和 `EDITOR` 均可访问，使用既有管理端 JWT；未登录用户不能查看或隐藏。评论属于公开站内容，不依赖收藏或个人评分。
 
 ### 19.1 评论分页
 
@@ -2621,7 +2621,7 @@ Authorization: Bearer <token>
 
 ### 19.3 权限与部署
 
-- `/admin/comments` 与 `/admin/comments/**` 仅 `ROLE_ADMIN`；匿名返回 HTTP 401，`EDITOR` 返回 HTTP 403。
+- `/admin/comments` 与 `/admin/comments/**` 允许 `ROLE_ADMIN` 或 `ROLE_EDITOR`；匿名返回 HTTP 401，普通 `USER` 返回 HTTP 403。
 - 在目标库执行 `sql/20261207_create_work_comment.sql`，只新增 `public.work_comment` 表和作品分页索引，依赖 `public.user_account`；可重复执行。脚本不会删除或改写已有评论数据。
 - 隐藏操作是即时数据库更新，不依赖 Redis，也不需要清理缓存。
 
@@ -2682,7 +2682,7 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 - **事务**：Anime 所有写操作 `@Transactional`
 - **分页查询**：Anime 支持公司、人物、系列 ID 关联筛选 + 关键词多字段匹配 + 标签 AND/OR + 评分范围 + 日期间隔 + 双字段排序，关联条件按 AND 组合
 - **VO 分层**：详情用 `AnimeVO`（含 ID），列表用 `AnimePageVO`（展开为完整对象含 name）
-- **鉴权范围**：登录接口无需令牌；`/admin/users/**`、`/admin/system/**` 与 `/admin/comments` 仅 `ROLE_ADMIN`；其余接口 `ROLE_ADMIN` 或 `ROLE_EDITOR` 之一
+- **鉴权范围**：登录接口无需令牌；`/admin/users/**`、`/admin/system/**` 仅 `ROLE_ADMIN`；`/admin/comments` 允许 `ROLE_ADMIN` 或 `ROLE_EDITOR`，其余接口 `ROLE_ADMIN` 或 `ROLE_EDITOR` 之一
 - **令牌撤销**：`user_account.token_version` + JWT 声明比对，账号被修改、改密或退出登录后旧令牌立即失效；无不透明黑名单、无服务端会话
 - **退出登录**：`POST /admin/logout` 递增令牌版本，客户端随后丢弃本地令牌；重复退出返回 401
 - **用户账号**：创建 / 查询 / 改资料 / 重置密码 / 删除单条；创建与删除都排斥 `ADMIN`，数据库部分唯一索引再兜底限制最多一个 `ADMIN`；改邮箱、重置密码、删除三类操作要求重新提交操作者自己的密码

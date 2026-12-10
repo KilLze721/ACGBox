@@ -238,13 +238,17 @@ class CommentControllerTests {
     }
 
     @Test
-    void shouldRequireAdminForModeration() throws Exception {
+    void shouldAllowAdminAndEditorForModeration() throws Exception {
         mockMvc.perform(get(ADMIN)).andExpect(status().isUnauthorized());
-        mockMvc.perform(get(ADMIN).header(HttpHeaders.AUTHORIZATION, "Bearer " + editorToken()))
+        mockMvc.perform(get(ADMIN).header(HttpHeaders.AUTHORIZATION, "Bearer " + managementUserToken()))
                 .andExpect(status().isForbidden());
 
         when(commentService.adminComments(1, null, null, null))
                 .thenReturn(new CommentPageVO<>(List.of(), 0L, 1, 20, 0));
+        mockMvc.perform(get(ADMIN).header(HttpHeaders.AUTHORIZATION, "Bearer " + editorToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.rows").isArray());
         mockMvc.perform(get(ADMIN).header(HttpHeaders.AUTHORIZATION, "Bearer " + managementToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -252,14 +256,19 @@ class CommentControllerTests {
 
         mockMvc.perform(post(ADMIN + "/9/hide")).andExpect(status().isUnauthorized());
         mockMvc.perform(post(ADMIN + "/9/hide")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + editorToken()))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + managementUserToken()))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(post(ADMIN + "/9/hide")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + editorToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(post(ADMIN + "/9/hide")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + managementToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        verify(commentService).hide(9L);
+        verify(commentService, times(2)).adminComments(1, null, null, null);
+        verify(commentService, times(2)).hide(9L);
     }
 
     @Test
@@ -328,6 +337,10 @@ class CommentControllerTests {
 
     private String managementToken() {
         return token("ADMIN", "1", "acgbox-admin");
+    }
+
+    private String managementUserToken() {
+        return token("USER", "1", "acgbox-admin");
     }
 
     private String editorToken() {

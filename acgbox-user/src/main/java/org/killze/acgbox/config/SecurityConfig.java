@@ -130,7 +130,7 @@ public class SecurityConfig {
                         "/web/register").permitAll()
                 .requestMatchers("/admin/users/**").hasRole("ADMIN")
                 .requestMatchers("/admin/system/**").hasRole("ADMIN")
-                .requestMatchers("/admin/comments", "/admin/comments/**").hasRole("ADMIN")
+                .requestMatchers("/admin/comments", "/admin/comments/**").hasAnyRole("ADMIN", "EDITOR")
                 .anyRequest().hasAnyRole("ADMIN", "EDITOR")
         );
 
