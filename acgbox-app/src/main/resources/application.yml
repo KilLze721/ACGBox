@@ -84,6 +84,15 @@ spring:
       # Redis 命令执行超时，使用带单位的时长值。
       timeout: 3s
 
+# 作品搜索连接配置；未配置业务 Key 时不创建客户端，现有目录查询不依赖搜索服务。
+search:
+  meilisearch:
+    # 开发默认连接本机；部署时通过私有配置独立指定地址和索引。
+    url: ${ACGBOX_MEILISEARCH_URL:http://localhost:7700}
+    # 只给后端注入限定索引和权限的业务 Key，不使用主密钥。
+    api-key: ${ACGBOX_MEILISEARCH_API_KEY:}
+    index: ${ACGBOX_MEILISEARCH_INDEX:works_dev}
+
 # 图片上传配置；关闭时无需配置 COS 凭证，不影响手动填写 coverImageUrl。
 storage:
   cos:
