@@ -1,11 +1,11 @@
-package org.killze.acgbox.web.mapper;
+package org.killze.acgbox.mapper;
 
 import org.apache.ibatis.annotations.Param;
 import java.time.LocalDate;
 import java.util.List;
 
 /** 公开作品按主键游标读取，每批同时查询关联名称。 */
-public interface SearchIndexMapper {
+public interface SearchIndexMapper extends CatalogSourceMapper {
     long countPublic(@Param("anime") boolean anime);
 
     List<Work> selectBatch(@Param("anime") boolean anime, @Param("after") long after);

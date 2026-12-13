@@ -1,5 +1,6 @@
 package org.killze.acgbox.web.mapper;
 
+import org.killze.acgbox.mapper.CatalogSourceMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.apache.ibatis.annotations.Param;
 import org.killze.acgbox.dto.web.PublicCatalogPageDTO;
@@ -11,7 +12,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 /** 公开目录分页和关系摘要，表名只由固定的动画或书籍分支决定。 */
-public interface PublicCatalogMapper {
+public interface PublicCatalogMapper extends CatalogSourceMapper {
     /** 仅查询公开作品，分页及计数使用同一份条件；个人收藏筛选复用同一个账号 ID。 */
     Page<WorkRow> selectPage(Page<WorkRow> page, @Param("anime") boolean anime,
                              @Param("filter") PublicCatalogPageDTO filter, @Param("pattern") String pattern,
@@ -40,12 +41,6 @@ public interface PublicCatalogMapper {
     /** 读取详情外链，顺序与录入顺序一致。 */
     List<Link> selectExternalLinks(@Param("type") String type, @Param("id") Long id);
 
-    /** 按当前页作品 ID 批量读取人员摘要。 */
-    List<RelationRow> selectPersons(@Param("type") String type, @Param("ids") List<Long> ids);
-
-    /** 按当前页作品 ID 批量读取公司摘要。 */
-    List<RelationRow> selectCompanies(@Param("type") String type, @Param("ids") List<Long> ids);
-
     /** 目录和详情共用的公开查询投影；列表不会读取简介、系列和数量。 */
     record WorkRow(Long id, String name, String coverImageUrl, Long status, LocalDate workDate,
                    Long typeId, String typeName, Long adaptationTypeId, String adaptationTypeName,
@@ -55,6 +50,4 @@ public interface PublicCatalogMapper {
     /** 同系列查询只读取跳转和展示需要的字段。 */
     record RelatedRow(Long id, String name, String coverImageUrl, LocalDate workDate, Long typeId, String typeName) { }
 
-    /** 关系查询内部投影，按作品归组后转换为人物或公司响应。 */
-    record RelationRow(Long workId, Long id, String name, String role) { }
 }

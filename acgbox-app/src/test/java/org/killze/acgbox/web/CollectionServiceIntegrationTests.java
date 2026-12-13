@@ -97,9 +97,11 @@ class CollectionServiceIntegrationTests {
                 "collection", new SpringManagedTransactionFactory(), dataSource));
         configuration.setMapUnderscoreToCamelCase(true);
         configuration.addMapper(UserCollectionMapper.class);
-        try (var xml = Resources.getResourceAsStream("mapper/PublicCatalogMapper.xml")) {
-            new XMLMapperBuilder(xml, configuration, "mapper/PublicCatalogMapper.xml",
-                    configuration.getSqlFragments()).parse();
+        // 手动构建会话时也要加载目录复用的内容查询片段。
+        for (String resource : List.of("mapper/CatalogSourceMapper.xml", "mapper/PublicCatalogMapper.xml")) {
+            try (var xml = Resources.getResourceAsStream(resource)) {
+                new XMLMapperBuilder(xml, configuration, resource, configuration.getSqlFragments()).parse();
+            }
         }
         var session = new SqlSessionTemplate(new SqlSessionFactoryBuilder().build(configuration));
         StringRedisTemplate redis = mock(StringRedisTemplate.class);

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.killze.acgbox.mapper.CatalogSourceMapper">
+    <!-- 公共片段固定表和类型，公开条件由 SQL 强制执行，不依赖客户端。 -->
+    <sql id="workTable"><choose><when test="anime">anime</when><otherwise>book</otherwise></choose> w</sql>
+    <sql id="targetType"><choose><when test="anime">'ANIME'</when><otherwise>'BOOK'</otherwise></choose></sql>
+    <sql id="workType"><choose><when test="anime">'anime'</when><otherwise>'book'</otherwise></choose></sql>
+    <sql id="dateColumn"><choose><when test="anime">w.air_date</when><otherwise>w.publish_date</otherwise></choose></sql>
+    <sql id="visibilityJoin">
+        <!-- 搜索索引也复用此片段，嵌套引用必须指定原 Mapper。 -->
+        LEFT JOIN work_visibility wv ON wv.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/> AND wv.target_id = w.id
+    </sql>
+    <sql id="publicOnly">COALESCE(wv.is_public, TRUE) = TRUE</sql>
+
+    <sql id="typeJoin">
+        <choose>
+            <when test="anime">LEFT JOIN broadcast_type t ON t.id = w.broadcast_type_id</when>
+            <otherwise>LEFT JOIN book_type t ON t.id = w.book_type_id</otherwise>
+        </choose>
+    </sql>
+    <!-- 人员与公司仅按当前页和作品类型批量读取，排序沿用管理资料的署名顺序。 -->
+    <select id="selectPersons" resultType="org.killze.acgbox.mapper.CatalogSourceMapper$RelationRow">
+        SELECT rel.target_id AS work_id, p.id, p.name, rel.role
+        FROM person_relation rel JOIN person p ON p.id = rel.person_id
+        WHERE rel.target_type = #{type} AND rel.target_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY rel.sort_order, rel.id
+    </select>
+
+    <select id="selectCompanies" resultType="org.killze.acgbox.mapper.CatalogSourceMapper$RelationRow">
+        SELECT rel.target_id AS work_id, c.id, c.name, rel.role
+        FROM company_relation rel JOIN company c ON c.id = rel.company_id
+        WHERE rel.target_type = #{type} AND rel.target_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY rel.sort_order, rel.id
+    </select>
+</mapper>

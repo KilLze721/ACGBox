@@ -131,8 +131,11 @@ class SortOrderMapperTests {
         try (var mapper = Resources.getResourceAsStream("mapper/SeriesItemMapper.xml")) {
             new XMLMapperBuilder(mapper, configuration, "mapper/SeriesItemMapper.xml", configuration.getSqlFragments()).parse();
         }
-        try (var mapper = Resources.getResourceAsStream("mapper/PublicCatalogMapper.xml")) {
-            new XMLMapperBuilder(mapper, configuration, "mapper/PublicCatalogMapper.xml", configuration.getSqlFragments()).parse();
+        // 手动构建会话时也要加载目录复用的内容查询片段。
+        for (String resource : List.of("mapper/CatalogSourceMapper.xml", "mapper/PublicCatalogMapper.xml")) {
+            try (var mapper = Resources.getResourceAsStream(resource)) {
+                new XMLMapperBuilder(mapper, configuration, resource, configuration.getSqlFragments()).parse();
+            }
         }
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
         interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.SQLITE));

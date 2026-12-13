@@ -1,4 +1,4 @@
-package org.killze.acgbox.web.config;
+package org.killze.acgbox.config;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -17,7 +17,7 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 
 /**
- * 用户端搜索连接配置；目录查询暂不调用搜索服务。
+ * 管理端与用户端共享搜索连接配置；目录查询暂不调用搜索服务。
  */
 @Configuration(proxyBeanMethods = false)
 public class MeilisearchConfig {

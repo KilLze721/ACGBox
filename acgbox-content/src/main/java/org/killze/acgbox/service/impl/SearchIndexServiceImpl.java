@@ -1,9 +1,10 @@
-package org.killze.acgbox.web.service.impl;
+package org.killze.acgbox.service.impl;
 
 import org.killze.acgbox.exception.BusinessException;
-import org.killze.acgbox.vo.web.SearchRebuildVO;
-import org.killze.acgbox.web.config.MeilisearchConfig.MeilisearchConnection;
-import org.killze.acgbox.web.service.SearchIndexService;
+import org.killze.acgbox.vo.content.SearchRebuildVO;
+import org.killze.acgbox.search.Document;
+import org.killze.acgbox.config.MeilisearchConfig.MeilisearchConnection;
+import org.killze.acgbox.service.SearchIndexService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -256,7 +257,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                         break;
                     }
                     after = batch.getLast().workId();
-                    var changes = new ArrayList<SearchDocuments.Document>();
+                    var changes = new ArrayList<Document>();
                     var pending = new HashMap<String, byte[]>();
                     for (var doc : batch) {
                         missing.remove(doc.id());

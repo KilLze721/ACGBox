@@ -1,8 +1,8 @@
-package org.killze.acgbox.web.service.impl;
+package org.killze.acgbox.service.impl;
 
 import net.sourceforge.pinyin4j.PinyinHelper;
-import org.killze.acgbox.web.mapper.PublicCatalogMapper;
-import org.killze.acgbox.web.mapper.SearchIndexMapper;
+import org.killze.acgbox.search.Document;
+import org.killze.acgbox.mapper.SearchIndexMapper;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
@@ -11,11 +11,9 @@ import java.util.*;
 @Component
 class SearchDocuments {
     private final SearchIndexMapper mapper;
-    private final PublicCatalogMapper catalog;
 
-    SearchDocuments(SearchIndexMapper mapper, PublicCatalogMapper catalog) {
+    SearchDocuments(SearchIndexMapper mapper) {
         this.mapper = mapper;
-        this.catalog = catalog;
     }
 
     long total() {
@@ -33,8 +31,8 @@ class SearchDocuments {
         Map<Long, Names> names = new HashMap<>();
         ids.forEach(id -> names.put(id, new Names()));
         mapper.selectNames(anime, ids).forEach(n -> names.get(n.workId()).add(n.kind(), n.name()));
-        catalog.selectPersons(type, ids).forEach(n -> names.get(n.workId()).add("persons", n.name()));
-        catalog.selectCompanies(type, ids).forEach(n -> names.get(n.workId()).add("companies", n.name()));
+        mapper.selectPersons(type, ids).forEach(n -> names.get(n.workId()).add("persons", n.name()));
+        mapper.selectCompanies(type, ids).forEach(n -> names.get(n.workId()).add("companies", n.name()));
         return works.stream().map(w -> document(w, anime ? "anime" : "book", names.get(w.id()))).toList();
     }
 
@@ -65,12 +63,6 @@ class SearchDocuments {
                 names.list("tags"), work.description(), full.toString(), initials.toString(), List.copyOf(grams),
                 work.coverImageUrl(), work.typeName(), work.workDate() == null ? null : work.workDate().getYear());
     }
-
-    /** 搜索文档与数据库主键分离，动画和书籍编号可以相同。 */
-    record Document(String id, long workId, String workType, String title, List<String> aliases,
-                    List<String> series, List<String> persons, List<String> companies, List<String> tags,
-                    String description, String pinyin, String initials, List<String> titleNgram,
-                    String coverImageUrl, String typeName, Integer year) {}
 
     private static class Names {
         private final Map<String, Set<String>> values = new HashMap<>();

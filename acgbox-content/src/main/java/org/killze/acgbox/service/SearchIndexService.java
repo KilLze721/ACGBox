@@ -1,6 +1,6 @@
-package org.killze.acgbox.web.service;
+package org.killze.acgbox.service;
 
-import org.killze.acgbox.vo.web.SearchRebuildVO;
+import org.killze.acgbox.vo.content.SearchRebuildVO;
 
 /** 管理端搜索索引全量重建。 */
 public interface SearchIndexService {

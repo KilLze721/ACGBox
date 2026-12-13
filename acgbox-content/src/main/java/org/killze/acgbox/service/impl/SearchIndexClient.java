@@ -1,6 +1,7 @@
-package org.killze.acgbox.web.service.impl;
+package org.killze.acgbox.service.impl;
 
-import org.killze.acgbox.web.config.MeilisearchConfig.MeilisearchConnection;
+import org.killze.acgbox.search.Document;
+import org.killze.acgbox.config.MeilisearchConfig.MeilisearchConnection;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
@@ -47,7 +48,7 @@ final class SearchIndexClient {
         submit(HttpMethod.POST, "/indexes", Map.of("uid", index, "primaryKey", "id"));
     }
 
-    void write(List<SearchDocuments.Document> documents) {
+    void write(List<Document> documents) {
         submit(HttpMethod.POST, "/indexes/" + temporary + "/documents", documents);
     }
 

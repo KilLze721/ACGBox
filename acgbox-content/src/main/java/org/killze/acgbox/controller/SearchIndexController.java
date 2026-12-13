@@ -1,7 +1,7 @@
-package org.killze.acgbox.web.controller;
+package org.killze.acgbox.controller;
 
-import org.killze.acgbox.vo.web.SearchRebuildVO;
-import org.killze.acgbox.web.service.SearchIndexService;
+import org.killze.acgbox.vo.content.SearchRebuildVO;
+import org.killze.acgbox.service.SearchIndexService;
 import org.killze.acgbox.result.Result;
 import org.springframework.web.bind.annotation.*;
 

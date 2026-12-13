@@ -1,32 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="org.killze.acgbox.web.mapper.PublicCatalogMapper">
-    <!-- 公共片段固定表和类型，公开条件由 SQL 强制执行，不依赖客户端。 -->
-    <sql id="workTable"><choose><when test="anime">anime</when><otherwise>book</otherwise></choose> w</sql>
-    <sql id="targetType"><choose><when test="anime">'ANIME'</when><otherwise>'BOOK'</otherwise></choose></sql>
-    <sql id="workType"><choose><when test="anime">'anime'</when><otherwise>'book'</otherwise></choose></sql>
-    <sql id="dateColumn"><choose><when test="anime">w.air_date</when><otherwise>w.publish_date</otherwise></choose></sql>
-    <sql id="visibilityJoin">
-        <!-- 搜索索引也复用此片段，嵌套引用必须指定原 Mapper。 -->
-        LEFT JOIN work_visibility wv ON wv.target_type = <include refid="org.killze.acgbox.web.mapper.PublicCatalogMapper.targetType"/> AND wv.target_id = w.id
-    </sql>
-    <sql id="publicOnly">COALESCE(wv.is_public, TRUE) = TRUE</sql>
-
-    <sql id="typeJoin">
-        <choose>
-            <when test="anime">LEFT JOIN broadcast_type t ON t.id = w.broadcast_type_id</when>
-            <otherwise>LEFT JOIN book_type t ON t.id = w.book_type_id</otherwise>
-        </choose>
-    </sql>
     <sql id="catalogColumns">
-        w.id, w.name, w.cover_image_url, w.status, <include refid="dateColumn"/> AS work_date,
+        w.id, w.name, w.cover_image_url, w.status, <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.dateColumn"/> AS work_date,
         t.id AS type_id, t.name AS type_name, at.id AS adaptation_type_id, at.name AS adaptation_type_name,
         r.id AS region_id, r.name AS region_name
     </sql>
     <sql id="catalogFrom">
-        FROM <include refid="workTable"/>
-        <include refid="visibilityJoin"/>
-        <include refid="typeJoin"/>
+        FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
+        <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
+        <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.typeJoin"/>
         LEFT JOIN adaptation_type at ON at.id = w.adaptation_type_id
         LEFT JOIN region r ON r.id = w.region_id
     </sql>
@@ -35,13 +18,13 @@
         SELECT <include refid="catalogColumns"/>, NULL AS description, NULL AS series_id, NULL AS series_name,
                NULL AS episode_count, NULL AS volume_count, NULL AS chapter_count
         <include refid="catalogFrom"/>
-        WHERE <include refid="publicOnly"/>
+        WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
         <if test="pattern != null">
             AND (LOWER(w.name) LIKE LOWER(#{pattern}) ESCAPE '!'
-                 OR EXISTS (SELECT 1 FROM alias al WHERE al.target_type = <include refid="targetType"/>
+                 OR EXISTS (SELECT 1 FROM alias al WHERE al.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/>
                      AND al.target_id = w.id AND LOWER(al.alias_name) LIKE LOWER(#{pattern}) ESCAPE '!')
                  OR EXISTS (SELECT 1 FROM series_item si JOIN series s ON s.id = si.series_id
-                     WHERE si.work_type = <include refid="workType"/> AND si.work_id = w.id
+                     WHERE si.work_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workType"/> AND si.work_id = w.id
                        AND LOWER(s.name) LIKE LOWER(#{pattern}) ESCAPE '!'))
         </if>
         <if test="anime and filter.broadcastTypeId != null">AND w.broadcast_type_id = #{filter.broadcastTypeId}</if>
@@ -50,13 +33,13 @@
         <if test="filter.regionId != null">AND w.region_id = #{filter.regionId}</if>
         <if test="filter.status != null">AND w.status = #{filter.status}</if>
         <choose>
-            <when test="filter.year == 'UNKNOWN'">AND <include refid="dateColumn"/> IS NULL</when>
-            <when test="startDate != null">AND <include refid="dateColumn"/> BETWEEN #{startDate} AND #{endDate}</when>
+            <when test="filter.year == 'UNKNOWN'">AND <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.dateColumn"/> IS NULL</when>
+            <when test="startDate != null">AND <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.dateColumn"/> BETWEEN #{startDate} AND #{endDate}</when>
         </choose>
         <if test="filter.tagIds != null and !filter.tagIds.isEmpty()">
             <bind name="tagCount" value="filter.tagIds.size()"/>
             AND (SELECT COUNT(DISTINCT tr.tag_id) FROM tag_relation tr
-                 WHERE tr.target_type = <include refid="targetType"/> AND tr.target_id = w.id AND tr.tag_id IN
+                 WHERE tr.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/> AND tr.target_id = w.id AND tr.tag_id IN
                  <foreach collection="filter.tagIds" item="id" open="(" separator="," close=")">#{id}</foreach>) = #{tagCount}
         </if>
         <!-- 收藏筛选只影响当前账号，在分页与计数前执行，不读取社区评分或个人评分。 -->
@@ -64,12 +47,12 @@
             <choose>
                 <when test="filter.collectionFilter == 'COLLECTED'">
                     AND EXISTS (SELECT 1 FROM user_collection uc
-                        WHERE uc.user_id = #{userId} AND uc.target_type = <include refid="targetType"/>
+                        WHERE uc.user_id = #{userId} AND uc.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/>
                           AND uc.target_id = w.id)
                 </when>
                 <otherwise>
                     AND NOT EXISTS (SELECT 1 FROM user_collection uc
-                        WHERE uc.user_id = #{userId} AND uc.target_type = <include refid="targetType"/>
+                        WHERE uc.user_id = #{userId} AND uc.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/>
                           AND uc.target_id = w.id)
                 </otherwise>
             </choose>
@@ -86,9 +69,9 @@
 
     <select id="selectFilterRegions" resultType="org.killze.acgbox.vo.web.PublicCatalogVO$Option">
         SELECT r.id, r.name FROM region r
-        WHERE EXISTS (SELECT 1 FROM <include refid="workTable"/>
-            <include refid="visibilityJoin"/>
-            WHERE w.region_id = r.id AND <include refid="publicOnly"/>)
+        WHERE EXISTS (SELECT 1 FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
+            <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
+            WHERE w.region_id = r.id AND <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>)
         ORDER BY r.name, r.id
     </select>
 
@@ -101,29 +84,29 @@
         <include refid="catalogFrom"/>
         LEFT JOIN series s ON s.id = (
             SELECT si.series_id FROM series_item si JOIN series existing ON existing.id = si.series_id
-            WHERE si.work_type = <include refid="workType"/> AND si.work_id = w.id
+            WHERE si.work_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workType"/> AND si.work_id = w.id
             ORDER BY si.id
             LIMIT 1
         )
-        WHERE w.id = #{id} AND <include refid="publicOnly"/>
+        WHERE w.id = #{id} AND <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
     </select>
 
     <select id="selectVisibleWorkId" resultType="java.lang.Long">
-        SELECT w.id FROM <include refid="workTable"/>
-        <include refid="visibilityJoin"/>
-        WHERE w.id = #{id} AND <include refid="publicOnly"/>
+        SELECT w.id FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
+        <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
+        WHERE w.id = #{id} AND <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
     </select>
 
     <select id="selectRelatedWorks" resultType="org.killze.acgbox.web.mapper.PublicCatalogMapper$RelatedRow">
-        SELECT w.id, w.name, w.cover_image_url, <include refid="dateColumn"/> AS work_date,
+        SELECT w.id, w.name, w.cover_image_url, <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.dateColumn"/> AS work_date,
                t.id AS type_id, t.name AS type_name
-        FROM <include refid="workTable"/>
-        <include refid="visibilityJoin"/>
-        <include refid="typeJoin"/>
-        WHERE <include refid="publicOnly"/>
+        FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
+        <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
+        <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.typeJoin"/>
+        WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
         <if test="excludeId != null">AND w.id != #{excludeId}</if>
         AND EXISTS (SELECT 1 FROM series_item si WHERE si.series_id = #{seriesId}
-                    AND si.work_type = <include refid="workType"/> AND si.work_id = w.id)
+                    AND si.work_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workType"/> AND si.work_id = w.id)
     </select>
 
     <select id="selectExternalLinks" resultType="org.killze.acgbox.vo.web.PublicCatalogVO$Link">
@@ -133,35 +116,19 @@
     </select>
 
     <select id="selectYears" resultType="java.lang.Integer">
-        SELECT DISTINCT CAST(date_part('year', <include refid="dateColumn"/>) AS INTEGER) AS work_year
-        FROM <include refid="workTable"/>
-        <include refid="visibilityJoin"/>
-        WHERE <include refid="publicOnly"/>
+        SELECT DISTINCT CAST(date_part('year', <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.dateColumn"/>) AS INTEGER) AS work_year
+        FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
+        <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
+        WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
         ORDER BY work_year DESC NULLS LAST
     </select>
 
     <select id="selectFilterTags" resultType="org.killze.acgbox.entity.content.Tag">
         SELECT tag.id, tag.name, tag.updated_at FROM tag
-        WHERE EXISTS (SELECT 1 FROM <include refid="workTable"/>
-            JOIN tag_relation tr ON tr.target_type = <include refid="targetType"/> AND tr.target_id = w.id
-            <include refid="visibilityJoin"/>
-            WHERE tr.tag_id = tag.id AND <include refid="publicOnly"/>)
+        WHERE EXISTS (SELECT 1 FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
+            JOIN tag_relation tr ON tr.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/> AND tr.target_id = w.id
+            <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
+            WHERE tr.tag_id = tag.id AND <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>)
     </select>
 
-    <!-- 人员与公司仅按当前页和作品类型批量读取，排序沿用管理资料的署名顺序。 -->
-    <select id="selectPersons" resultType="org.killze.acgbox.web.mapper.PublicCatalogMapper$RelationRow">
-        SELECT rel.target_id AS work_id, p.id, p.name, rel.role
-        FROM person_relation rel JOIN person p ON p.id = rel.person_id
-        WHERE rel.target_type = #{type} AND rel.target_id IN
-        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-        ORDER BY rel.sort_order, rel.id
-    </select>
-
-    <select id="selectCompanies" resultType="org.killze.acgbox.web.mapper.PublicCatalogMapper$RelationRow">
-        SELECT rel.target_id AS work_id, c.id, c.name, rel.role
-        FROM company_relation rel JOIN company c ON c.id = rel.company_id
-        WHERE rel.target_type = #{type} AND rel.target_id IN
-        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-        ORDER BY rel.sort_order, rel.id
-    </select>
 </mapper>

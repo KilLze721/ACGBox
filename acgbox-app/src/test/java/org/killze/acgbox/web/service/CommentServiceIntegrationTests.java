@@ -139,9 +139,11 @@ class CommentServiceIntegrationTests {
         Configuration configuration = new Configuration(new Environment(
                 "comment", new SpringManagedTransactionFactory(), dataSource));
         configuration.setMapUnderscoreToCamelCase(true);
-        try (var xml = Resources.getResourceAsStream("mapper/PublicCatalogMapper.xml")) {
-            new XMLMapperBuilder(xml, configuration, "mapper/PublicCatalogMapper.xml",
-                    configuration.getSqlFragments()).parse();
+        // 手动构建会话时也要加载目录复用的内容查询片段。
+        for (String resource : List.of("mapper/CatalogSourceMapper.xml", "mapper/PublicCatalogMapper.xml")) {
+            try (var xml = Resources.getResourceAsStream(resource)) {
+                new XMLMapperBuilder(xml, configuration, resource, configuration.getSqlFragments()).parse();
+            }
         }
         try (var xml = Resources.getResourceAsStream("mapper/WorkCommentMapper.xml")) {
             new XMLMapperBuilder(xml, configuration, "mapper/WorkCommentMapper.xml",

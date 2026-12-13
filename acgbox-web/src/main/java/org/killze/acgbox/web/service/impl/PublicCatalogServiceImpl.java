@@ -28,7 +28,7 @@ import org.killze.acgbox.vo.web.PublicCatalogVO.Option;
 import org.killze.acgbox.vo.web.PublicCatalogVO.Person;
 import org.killze.acgbox.vo.web.PublicCatalogVO.RelatedWork;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper;
-import org.killze.acgbox.web.mapper.PublicCatalogMapper.RelationRow;
+import org.killze.acgbox.mapper.CatalogSourceMapper.RelationRow;
 import org.killze.acgbox.web.mapper.PublicCatalogMapper.WorkRow;
 import org.killze.acgbox.web.mapper.UserCollectionMapper;
 import org.killze.acgbox.web.mapper.UserCollectionMapper.PageStateRow;
