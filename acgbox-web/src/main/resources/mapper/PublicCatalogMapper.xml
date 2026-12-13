@@ -7,7 +7,8 @@
     <sql id="workType"><choose><when test="anime">'anime'</when><otherwise>'book'</otherwise></choose></sql>
     <sql id="dateColumn"><choose><when test="anime">w.air_date</when><otherwise>w.publish_date</otherwise></choose></sql>
     <sql id="visibilityJoin">
-        LEFT JOIN work_visibility wv ON wv.target_type = <include refid="targetType"/> AND wv.target_id = w.id
+        <!-- 搜索索引也复用此片段，嵌套引用必须指定原 Mapper。 -->
+        LEFT JOIN work_visibility wv ON wv.target_type = <include refid="org.killze.acgbox.web.mapper.PublicCatalogMapper.targetType"/> AND wv.target_id = w.id
     </sql>
     <sql id="publicOnly">COALESCE(wv.is_public, TRUE) = TRUE</sql>
 

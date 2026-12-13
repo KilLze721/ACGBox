@@ -2643,6 +2643,35 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 
 部署代码前，由用户在目标 PostgreSQL 执行 `sql/20261119_create_work_visibility.sql`；本次后端开发未执行该脚本或连接业务库。表未建立时相关管理查询可能报错，不降级为伪造的公开结果。隔离测试脚本会单独建立测试表，不操作业务环境。
 
+## 搜索索引重建
+
+内容管理 / 搜索索引。管理端 ADMIN 和 EDITOR 均可操作；无登录、公开站令牌或普通账号不能操作。使用现有管理端 Bearer JWT，不接收索引名或用户编号。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/search-index/rebuild` | 无参数、无请求体，异步重建；同一目标正在执行时复用该任务 |
+| GET | `/search-index/rebuild/status` | 无参数，轮询当前或最近一次任务 |
+
+两者均按 Result 返回。首次查询示例：
+
+```json
+{"code":200,"message":"操作成功","data":{"taskId":null,"status":"IDLE","stage":"尚未重建","total":0,"processed":0,"animeCount":0,"bookCount":0,"errorMessage":null}}
+```
+
+启动后 taskId 为字符串。status 为 IDLE、RUNNING、SUCCEEDED、FAILED；stage 用于展示，不作为判断成功的依据。total 为本轮公开作品数，processed 为已确认的动画 animeCount 和书籍 bookCount 之和；补差时会调整计数。仅交换确认后成功。执行失败展示 errorMessage，启动前缺少业务 Key 或数据库脚本走原业务错误。未配置 Key 时查询返回 IDLE。
+
+### 初始化与权限
+
+1. 在已有业务表基础上，由数据库维护者执行 [20261213_search_rebuild.sql](../sql/20261213_search_rebuild.sql)。使用 PostgreSQL 16；应用账号需能读写重建状态表、读取版本序列，以及对脚本列出的源表执行查询和 SHARE 锁。若角色分离，请由维护者按需授权。连接池需留出重建锁、短事务和进度写入的连接。
+2. 沿用 [外部配置](外部私有配置说明.md) 的地址、业务 Key、目标索引。只读搜索 Key 不能重建。给后端专用 Key 限定目标和临时索引前缀，例如 `works_dev`、`works_dev_rebuild_*`，权限为 `indexes.get`、`indexes.create`、`indexes.swap`、`indexes.delete`、`settings.update`、`documents.add`、`documents.delete`、`tasks.get`。不要使用主密钥或通过公网明文 HTTP 传输。保留此临时前缀，不允许其他程序同时写索引。
+3. 动画和书籍分别按 ID 升序每批最多 100 部，缺可见性记录默认公开；按 title、aliases、series、persons、companies、tags、pinyin、initials、titleNgram、description 的优先级检索，workType、typeName、year 可筛选。首次目标不存在时创建空目标后再交换。空库也会用空索引替换旧数据。
+
+### 一致性与恢复
+
+同一业务库的后端实例按目标索引互斥。源表写入触发语句级版本推进；每轮起止短暂获取共享锁，排除尚未提交的写入，扫描和批量上传不持有业务表锁。版本变化则重新分批计算文档摘要，只补写变化或新增项，删除已隐藏或移除的作品。持续变化超过 10 轮或锁等待超时则停止，择时重新发起。最终核对和交换确认期间相关写入会短暂等待；确认后的新修改需下次重建，不提供持续同步。
+
+交换前失败不会替换原索引。若交换请求应答丢失，按任务号或唯一临时索引查证，禁止盲目再次交换。仍无法核实时标为失败并保留双方，下一次发起先核实原任务；若任务历史已不可查，需要运维人工核查后再恢复。若提示临时索引待清理，根据目标名 + `_rebuild_` + taskId 检查，确认无在途交换后处理。参考 [Meilisearch 交换接口](https://www.meilisearch.com/docs/reference/api/indexes/swap-indexes)。
+
 ## 接口汇总
 
 | 模块 | 路径 | 接口数 | 端点 |
