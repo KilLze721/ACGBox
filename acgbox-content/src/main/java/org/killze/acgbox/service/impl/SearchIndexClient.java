@@ -29,8 +29,13 @@ final class SearchIndexClient {
     private Long swapUid;
 
     SearchIndexClient(MeilisearchConnection connection, String taskId) {
+        this(connection, taskId, null);
+    }
+
+    SearchIndexClient(MeilisearchConnection connection, String taskId, Long swapUid) {
         http = connection.restClient();
         this.taskId = taskId;
+        this.swapUid = swapUid;
         target = connection.index();
         temporary = target + "_rebuild_" + taskId;
     }
@@ -129,8 +134,12 @@ final class SearchIndexClient {
         return e.getStatusCode().is4xxClientError() && e.getStatusCode().value() != 408;
     }
 
+    Long swapTaskUid() {
+        return swapUid;
+    }
+
     /** 交换只提交一次；响应丢失时按唯一临时索引找回原任务，绝不重放交换。 */
-    boolean swap() {
+    boolean swap(Runnable persistUid) {
         begin("提交索引交换");
         try {
             swapUid = enqueue(HttpMethod.POST, "/swap-indexes", List.of(Map.of("indexes", List.of(target, temporary))));
@@ -145,6 +154,10 @@ final class SearchIndexClient {
             swapError = report(e);
             return false;
         }
+        // 交换已提交，轮询前先独立持久化编号，后续清理任务不能覆盖它。
+        persistUid.run();
+        begin("确认索引交换");
+        uid = swapUid;
         try {
             return await(swapUid, Duration.ofSeconds(4));
         } catch (RestClientException e) {
@@ -159,23 +172,56 @@ final class SearchIndexClient {
         operation = "核实索引交换";
         uid = swapUid;
         if (swapUid != null) {
-            return terminal(http.get().uri("/tasks/{uid}", swapUid).retrieve().body(JsonNode.class));
-        }
-        var tasks = http.get().uri("/tasks?types=indexSwap&indexUids={index}", temporary)
-                .retrieve().body(JsonNode.class);
-        for (var task : tasks.path("results")) {
-            for (var swap : task.path("details").path("swaps")) {
-                var indexes = swap.path("indexes");
-                if (indexes.size() == 2 && List.of(indexes.path(0).asString(""), indexes.path(1).asString(""))
-                        .containsAll(List.of(target, temporary))) {
-                    if (task.path("uid").isIntegralNumber()) {
-                        uid = task.path("uid").asLong();
-                    }
-                    return terminal(task);
+            try {
+                var task = http.get().uri("/tasks/{uid}", swapUid).retrieve().body(JsonNode.class);
+                return matchesSwap(task) && terminal(task);
+            } catch (RestClientResponseException e) {
+                if (e.getStatusCode().value() != 404) {
+                    throw e;
                 }
             }
         }
-        return false;
+        // 交换属于全局任务，按索引过滤会漏掉 indexUid 为空的记录。默认按编号倒序翻页。
+        Long from = null;
+        while (true) {
+            String path = "/tasks?types=indexSwap" + (from == null ? "" : "&from=" + from);
+            var tasks = http.get().uri(path).retrieve().body(JsonNode.class);
+            if (tasks == null || !tasks.path("results").isArray()) {
+                return false;
+            }
+            for (var task : tasks.path("results")) {
+                if (matchesSwap(task)) {
+                    swapUid = task.path("uid").asLong();
+                    uid = swapUid;
+                    return terminal(task);
+                }
+            }
+            var next = tasks.path("next");
+            if (!validUid(next) || (from != null && next.asLong() >= from)) {
+                return false;
+            }
+            from = next.asLong();
+        }
+    }
+
+    /** 仅认本次提交的单对交换；旧版本没有 rename 字段，显式重命名不能视为交换。 */
+    private boolean matchesSwap(JsonNode task) {
+        if (task == null || !"indexSwap".equals(task.path("type").asString(""))
+                || !validUid(task.path("uid")) || (swapUid != null && task.path("uid").asLong() != swapUid)) {
+            return false;
+        }
+        var swaps = task.path("details").path("swaps");
+        var swap = swaps.path(0);
+        var indexes = swap.path("indexes");
+        return swaps.isArray() && swaps.size() == 1
+                && (!swap.has("rename") || (swap.path("rename").isBoolean() && !swap.path("rename").asBoolean()))
+                && indexes.isArray() && indexes.size() == 2
+                && List.of(indexes.path(0).asString(""), indexes.path(1).asString(""))
+                .containsAll(List.of(target, temporary));
+    }
+
+    private boolean validUid(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToLong() && value.asLong() >= 0;
     }
 
     private void submit(HttpMethod method, String path, Object body) {
@@ -190,7 +236,7 @@ final class SearchIndexClient {
             request.contentType(MediaType.APPLICATION_JSON).body(body);
         }
         var response = request.retrieve().body(JsonNode.class);
-        if (response == null || !response.path("taskUid").isIntegralNumber()) {
+        if (response == null || !validUid(response.path("taskUid"))) {
             throw new SearchRebuildFailure("响应缺少搜索任务编号");
         }
         uid = response.path("taskUid").asLong();
@@ -201,6 +247,9 @@ final class SearchIndexClient {
         long deadline = System.nanoTime() + timeout.toNanos();
         do {
             var task = http.get().uri("/tasks/{uid}", uid).retrieve().body(JsonNode.class);
+            if (swapUid != null && uid == swapUid && !matchesSwap(task)) {
+                return false;
+            }
             if (task != null && terminal(task)) {
                 return true;
             }

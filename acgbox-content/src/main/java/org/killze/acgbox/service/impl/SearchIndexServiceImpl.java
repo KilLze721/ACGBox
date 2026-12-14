@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
 /** 同一业务库内按索引互斥。任务进度独立提交，其他实例也能查询。 */
 @Service
 public class SearchIndexServiceImpl implements SearchIndexService {
-    private static final SearchRebuildVO IDLE = new SearchRebuildVO(null, "IDLE", "尚未重建", 0, 0, 0, 0, null);
+    private static final SearchRebuildVO IDLE = new SearchRebuildVO(null, "IDLE", "尚未重建", 0, 0, 0, 0, null, null);
     private static final String SWITCHING = "正在交换索引";
     private static final String UNKNOWN = "交换结果待核实";
     private final MeilisearchConnection connection;
@@ -34,6 +34,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
     private final TransactionTemplate outside;
     private final TransactionTemplate barrier;
     private volatile SearchRebuildVO running;
+    private CompletableFuture<SearchRebuildVO> starting;
 
     public SearchIndexServiceImpl(ObjectProvider<MeilisearchConnection> provider, SearchDocuments documents,
                                   JdbcTemplate jdbc, ObjectMapper json, PlatformTransactionManager manager) {
@@ -53,12 +54,36 @@ public class SearchIndexServiceImpl implements SearchIndexService {
             return IDLE;
         }
         try {
-            var rows = jdbc.query("SELECT progress FROM search_rebuild_state WHERE target = ?",
-                    (rs, n) -> json.readValue(rs.getString(1), SearchRebuildVO.class), connection.index());
-            return rows.isEmpty() ? IDLE : rows.getFirst();
+            var last = storedStatus();
+            if (!"RUNNING".equals(last.status()) || !SWITCHING.equals(last.stage())) {
+                return last;
+            }
+            // 只读检查单个 bigint 咨询锁的高低位，不参与抢锁，避免轮询挡住真正的重建请求。
+            boolean active = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM pg_locks
+                        WHERE locktype = 'advisory' AND granted AND objsubid = 1
+                          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                          AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(?, 0))
+                    """, Boolean.class, "search-rebuild:" + connection.index()));
+            if (active) {
+                return last;
+            }
+            var current = storedStatus();
+            if (!last.equals(current)) {
+                return current;
+            }
+            return new SearchRebuildVO(last.taskId(), "FAILED", UNKNOWN, last.total(), last.processed(),
+                    last.animeCount(), last.bookCount(), "交换进程已中断，请再次点击重建核实原任务", last.swapTaskUid());
         } catch (DataAccessException e) {
             throw new BusinessException("无法读取重建进度，请检查数据库和搜索重建脚本");
         }
+    }
+
+    /** 发起方在持锁后只读取持久化状态，不使用页面的中断提示。 */
+    private SearchRebuildVO storedStatus() {
+        var rows = jdbc.query("SELECT progress FROM search_rebuild_state WHERE target = ?",
+                (rs, n) -> json.readValue(rs.getString(1), SearchRebuildVO.class), connection.index());
+        return rows.isEmpty() ? IDLE : rows.getFirst();
     }
 
     private void save(SearchRebuildVO progress) {
@@ -70,7 +95,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
 
     /** 请求只等待数据库抢锁与任务登记，搜索服务的请求全部在后台执行。 */
     @Override
-    public synchronized SearchRebuildVO rebuild() {
+    public SearchRebuildVO rebuild() {
         if (connection == null) {
             throw new BusinessException("未配置 Meilisearch 业务密钥，无法重建搜索索引");
         }
@@ -78,7 +103,20 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         if (active != null) {
             return active;
         }
+        try {
+            return startOnce().orTimeout(5, TimeUnit.SECONDS).join();
+        } catch (RuntimeException e) {
+            throw new BusinessException("重建启动失败，请检查数据库和搜索重建脚本后查询任务状态");
+        }
+    }
+
+    /** 并发点击共享同一次登记或恢复结果，不能在等待原任务恢复后再启动一次重建。 */
+    private synchronized CompletableFuture<SearchRebuildVO> startOnce() {
+        if (starting != null) {
+            return starting;
+        }
         var started = new CompletableFuture<SearchRebuildVO>();
+        starting = started;
         Thread.startVirtualThread(() -> {
             try {
                 lock.executeWithoutResult(tx -> {
@@ -94,33 +132,34 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                         activeJob == null ? "登记重建任务" : "结束重建任务", null, e);
                 started.completeExceptionally(e);
             } finally {
-                running = null;
+                synchronized (SearchIndexServiceImpl.this) {
+                    running = null;
+                    starting = null;
+                }
             }
         });
-        try {
-            return started.orTimeout(5, TimeUnit.SECONDS).join();
-        } catch (RuntimeException e) {
-            throw new BusinessException("重建启动失败，请检查数据库和搜索重建脚本后查询任务状态");
-        }
+        return started;
     }
 
     private void start(boolean acquired, CompletableFuture<SearchRebuildVO> started) {
-        var last = status();
+        var last = storedStatus();
         if (!acquired) {
             // 其他实例可能刚刚取得锁，还没有提交首次进度。
             for (int i = 0; i < 20 && !"RUNNING".equals(last.status()); i++) {
                 pause();
-                last = status();
+                last = storedStatus();
             }
             started.complete(last);
             return;
         }
         if (UNKNOWN.equals(last.stage()) || SWITCHING.equals(last.stage())) {
             // 进程中断或交换应答丢失时，仅核对旧任务，不允许重复交换。
-            var previous = new SearchIndexClient(connection, last.taskId());
+            var previous = new SearchIndexClient(connection, last.taskId(), last.swapTaskUid());
+            boolean confirmed = false;
             try {
-                if (!previous.confirmSwap()) {
-                    started.complete(uncertain(last, last.errorMessage()));
+                confirmed = previous.confirmSwap();
+                if (!confirmed) {
+                    started.complete(uncertain(last, last.errorMessage(), previous.swapTaskUid()));
                     return;
                 }
             } catch (SearchIndexClient.Rejected e) {
@@ -128,10 +167,19 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                 previous.report(e);
             } catch (RuntimeException e) {
                 String reason = previous.report(e);
-                started.complete(uncertain(last, last.errorMessage() == null ? reason : last.errorMessage()));
+                started.complete(uncertain(last, reason, previous.swapTaskUid()));
                 return;
             }
-            previous.cleanup(true);
+            String cleanupError = previous.cleanup(true);
+            if (confirmed) {
+                // 恢复成功就是本次请求的结果，不能再创建临时索引或执行第二次交换。
+                String stage = cleanupError == null ? "重建完成" : "重建完成，" + cleanupError + "（待清理）";
+                var recovered = new SearchRebuildVO(last.taskId(), "SUCCEEDED", stage, last.total(), last.processed(),
+                        last.animeCount(), last.bookCount(), null, previous.swapTaskUid());
+                save(recovered);
+                started.complete(recovered);
+                return;
+            }
         } else if ("RUNNING".equals(last.status())) {
             new SearchIndexClient(connection, last.taskId()).cleanup(true);
         }
@@ -144,11 +192,11 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         job.run();
     }
 
-    private SearchRebuildVO uncertain(SearchRebuildVO last, String reason) {
+    private SearchRebuildVO uncertain(SearchRebuildVO last, String reason, Long swapTaskUid) {
         String hint = "请核对搜索服务交换任务，确认前保留两个索引";
         String message = reason == null ? hint : reason.endsWith(hint) ? reason : reason + "；" + hint;
         var result = new SearchRebuildVO(last.taskId(), "FAILED", UNKNOWN, last.total(), last.processed(),
-                last.animeCount(), last.bookCount(), message);
+                last.animeCount(), last.bookCount(), message, swapTaskUid);
         save(result);
         return result;
     }
@@ -193,7 +241,8 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                         // 独立提交切换标记，进程中断后可根据任务编号核实，不能再次交换。
                         outside.executeWithoutResult(ignored -> progress(SWITCHING));
                         switching = true;
-                        return client.swap() || client.confirmSwap();
+                        return client.swap(() -> outside.executeWithoutResult(ignored -> progress(SWITCHING)))
+                                || client.confirmSwap();
                     });
                     if (!switching) {
                         continue;
@@ -215,7 +264,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                 if (reason == null) {
                     reason = error == null ? client.report(new SearchRebuildFailure("交换结果尚未确认")) : error;
                 }
-                uncertain(state, reason);
+                uncertain(state, reason, client.swapTaskUid());
                 return;
             }
             String cleanupError = client.cleanup(false);
@@ -225,7 +274,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
             }
             save(new SearchRebuildVO(id, success ? "SUCCEEDED" : "FAILED",
                     stage,
-                    state.total(), state.processed(), animeCount, bookCount, error));
+                    state.total(), state.processed(), animeCount, bookCount, error, client.swapTaskUid()));
         }
 
         /** 在扫描起止处排除未提交的写事务，第二次锁只覆盖版本检查和一次交换。 */
@@ -240,6 +289,10 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         }
 
         boolean confirm() {
+            // 全局历史已查完仍无匹配时，留待下次人工核实，不连续全量翻页。
+            if (client.swapTaskUid() == null) {
+                return false;
+            }
             for (int attempt = 0; attempt < 10; attempt++) {
                 pause();
                 try {
@@ -317,7 +370,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         void progress(String stage) {
             client.begin("保存重建进度");
             state = new SearchRebuildVO(id, "RUNNING", stage, Math.max(total, hashes.size()), hashes.size(),
-                    animeCount, bookCount, null);
+                    animeCount, bookCount, null, client.swapTaskUid());
             save(state);
             running = state;
         }

@@ -2655,7 +2655,7 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 两者均按 Result 返回。首次查询示例：
 
 ```json
-{"code":200,"message":"操作成功","data":{"taskId":null,"status":"IDLE","stage":"尚未重建","total":0,"processed":0,"animeCount":0,"bookCount":0,"errorMessage":null}}
+{"code":200,"message":"操作成功","data":{"taskId":null,"status":"IDLE","stage":"尚未重建","total":0,"processed":0,"animeCount":0,"bookCount":0,"errorMessage":null,"swapTaskUid":null}}
 ```
 
 启动后 taskId 为字符串。status 为 IDLE、RUNNING、SUCCEEDED、FAILED；stage 用于展示，不作为判断成功的依据。total 为本轮公开作品数，processed 为已确认的动画 animeCount 和书籍 bookCount 之和；补差时会调整计数。仅交换确认后成功。执行失败展示 errorMessage，启动前缺少业务 Key 或数据库脚本走原业务错误。未配置 Key 时查询返回 IDLE。
@@ -2663,14 +2663,18 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 ### 初始化与权限
 
 1. 在已有业务表基础上，由数据库维护者执行 [20261213_search_rebuild.sql](../sql/20261213_search_rebuild.sql)。使用 PostgreSQL 16；应用账号需能读写重建状态表、读取版本序列，以及对脚本列出的源表执行查询和 SHARE 锁。若角色分离，请由维护者按需授权。连接池需留出重建锁、短事务和进度写入的连接。
-2. 沿用 [外部配置](外部私有配置说明.md) 的地址、业务 Key、目标索引。只读搜索 Key 不能重建。给后端专用 Key 限定目标和临时索引前缀，例如 `works_dev`、`works_dev_rebuild_*`，权限为 `indexes.get`、`indexes.create`、`indexes.swap`、`indexes.delete`、`settings.update`、`documents.add`、`documents.delete`、`tasks.get`。不要使用主密钥或通过公网明文 HTTP 传输。保留此临时前缀，不允许其他程序同时写索引。
+2. 沿用 [外部配置](外部私有配置说明.md) 的地址、业务 Key、目标索引。只读搜索 Key 不能重建。后端业务 Key 需要对目标索引及临时索引具备 `indexes.get`、`indexes.create`、`indexes.swap`、`indexes.delete`、`settings.update`、`documents.add`、`documents.delete`，并具备 `tasks.get` 且能读取全局交换任务。仅限定目标和临时索引前缀的 Key 可能看不到 `indexUid=null` 的交换任务，即使交换成功也可能返回 404 或空列表。请由运维核实实际可见范围，程序不会自动扩大权限或绕过认证。不要使用主密钥或通过公网明文 HTTP 传输。保留临时前缀，不允许其他程序同时写索引。
 3. 动画和书籍分别按 ID 升序每批最多 100 部，缺可见性记录默认公开；按 title、aliases、series、persons、companies、tags、pinyin、initials、titleNgram、description 的优先级检索，workType、typeName、year 可筛选。首次目标不存在时创建空目标后再交换。空库也会用空索引替换旧数据。
 
 ### 一致性与恢复
 
 同一业务库的后端实例按目标索引互斥。源表写入触发语句级版本推进；每轮起止短暂获取共享锁，排除尚未提交的写入，扫描和批量上传不持有业务表锁。版本变化则重新分批计算文档摘要，只补写变化或新增项，删除已隐藏或移除的作品。持续变化超过 10 轮或锁等待超时则停止，择时重新发起。最终核对和交换确认期间相关写入会短暂等待；确认后的新修改需下次重建，不提供持续同步。
 
-交换前失败不会替换原索引。若交换请求应答丢失，按任务号或唯一临时索引查证，禁止盲目再次交换。仍无法核实时标为失败并保留双方，下一次发起先核实原任务；若任务历史已不可查，需要运维人工核查后再恢复。若提示临时索引待清理，根据目标名 + `_rebuild_` + taskId 检查，确认无在途交换后处理。参考 [Meilisearch 交换接口](https://www.meilisearch.com/docs/reference/api/indexes/swap-indexes)。
+交换前失败不会替换原索引。`swapTaskUid` 是 Meilisearch 交换任务编号（可空 Long，0 有效），与本地 taskId 不同。提交交换取得编号后、开始轮询前独立写入原 progress JSON，旧记录缺字段视为空，不需要迁移。
+
+若页面显示“交换结果待核实”，点击一次“重建搜索索引”核实原任务。GET 只读，若交换阶段执行锁已释放且重读状态未变，仅在响应中提示中断并返回 FAILED，使按钮可用。POST 优先按编号查询，缺号或 404 时按 [全局任务分页](https://www.meilisearch.com/docs/reference/api/async-task-management/list-tasks) 核对唯一目标和临时索引的非重命名交换。确认成功返回原任务及计数，只清理其临时索引，不另建任务。已明确失败或取消才可清理并重新发起。
+
+权限不足、仍在执行或找不到匹配记录时保留双方，禁止盲目再次交换或删除索引。若任务历史已不可查，需要运维人工核查。清理失败不改变已确认的交换结果；临时索引名为目标名 + `_rebuild_` + taskId。参考 [Meilisearch 交换接口](https://www.meilisearch.com/docs/reference/api/indexes/swap-indexes)。
 
 ## 接口汇总
 
