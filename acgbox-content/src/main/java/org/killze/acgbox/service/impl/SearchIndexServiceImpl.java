@@ -89,6 +89,9 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                     outside.executeWithoutResult(ignored -> start(acquired, started));
                 });
             } catch (RuntimeException e) {
+                var activeJob = running;
+                SearchRebuildFailure.report(activeJob == null ? null : activeJob.taskId(),
+                        activeJob == null ? "登记重建任务" : "结束重建任务", null, e);
                 started.completeExceptionally(e);
             } finally {
                 running = null;
@@ -117,15 +120,20 @@ public class SearchIndexServiceImpl implements SearchIndexService {
             var previous = new SearchIndexClient(connection, last.taskId());
             try {
                 if (!previous.confirmSwap()) {
-                    started.complete(uncertain(last));
+                    started.complete(uncertain(last, last.errorMessage()));
                     return;
                 }
-            } catch (SearchIndexClient.Rejected ignored) {
+            } catch (SearchIndexClient.Rejected e) {
                 // 原任务已明确失败，可以安全清理并重新发起。
+                previous.report(e);
+            } catch (RuntimeException e) {
+                String reason = previous.report(e);
+                started.complete(uncertain(last, last.errorMessage() == null ? reason : last.errorMessage()));
+                return;
             }
-            cleanup(previous);
+            previous.cleanup(true);
         } else if ("RUNNING".equals(last.status())) {
-            cleanup(new SearchIndexClient(connection, last.taskId()));
+            new SearchIndexClient(connection, last.taskId()).cleanup(true);
         }
         if (started.isDone()) {
             return;
@@ -136,20 +144,13 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         job.run();
     }
 
-    private SearchRebuildVO uncertain(SearchRebuildVO last) {
+    private SearchRebuildVO uncertain(SearchRebuildVO last, String reason) {
+        String hint = "请核对搜索服务交换任务，确认前保留两个索引";
+        String message = reason == null ? hint : reason.endsWith(hint) ? reason : reason + "；" + hint;
         var result = new SearchRebuildVO(last.taskId(), "FAILED", UNKNOWN, last.total(), last.processed(),
-                last.animeCount(), last.bookCount(), "请核对搜索服务交换任务，确认前保留两个索引");
+                last.animeCount(), last.bookCount(), message);
         save(result);
         return result;
-    }
-
-    private boolean cleanup(SearchIndexClient client) {
-        try {
-            client.cleanup();
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
     }
 
     private static void pause() {
@@ -176,6 +177,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
             boolean success = false;
             String error = null;
             try {
+                client.begin("统计公开作品");
                 total = barrier.execute(tx -> documents.total());
                 progress("初始化搜索设置");
                 client.prepare();
@@ -204,22 +206,31 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                 }
             } catch (SearchIndexClient.Rejected e) {
                 switching = false;
-                error = "搜索服务拒绝或取消任务，请检查索引权限和任务记录";
+                error = client.report(e);
             } catch (RuntimeException | NoSuchAlgorithmException e) {
-                error = "重建失败，请检查数据库、搜索服务连接和业务密钥权限";
+                error = client.report(e);
             }
             if (switching && !success) {
-                uncertain(state);
+                String reason = client.swapError();
+                if (reason == null) {
+                    reason = error == null ? client.report(new SearchRebuildFailure("交换结果尚未确认")) : error;
+                }
+                uncertain(state, reason);
                 return;
             }
-            boolean cleaned = cleanup(client);
+            String cleanupError = client.cleanup(false);
+            String stage = success ? "重建完成" : "重建失败";
+            if (cleanupError != null) {
+                stage += "，" + cleanupError + "（待清理）";
+            }
             save(new SearchRebuildVO(id, success ? "SUCCEEDED" : "FAILED",
-                    (success ? "重建完成" : "重建失败") + (cleaned ? "" : "，临时索引待清理"),
+                    stage,
                     state.total(), state.processed(), animeCount, bookCount, error));
         }
 
         /** 在扫描起止处排除未提交的写事务，第二次锁只覆盖版本检查和一次交换。 */
         long revision() {
+            client.begin("锁定作品表并检查版本");
             jdbc.execute("SET LOCAL lock_timeout = '1500ms'");
             jdbc.execute("""
                     LOCK TABLE anime, book, broadcast_type, book_type, work_visibility, alias, series, series_item,
@@ -235,8 +246,11 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                     if (client.confirmSwap()) {
                         return true;
                     }
-                } catch (org.springframework.web.client.RestClientException ignored) {
+                } catch (org.springframework.web.client.RestClientException e) {
                     // 只重试查询，不重发交换。
+                    if (attempt == 9) {
+                        throw e;
+                    }
                 }
             }
             return false;
@@ -252,11 +266,13 @@ public class SearchIndexServiceImpl implements SearchIndexService {
                 while (true) {
                     // 每批独立会话，复核时不能命中上轮 MyBatis 一级缓存；发请求前释放连接。
                     long cursor = after;
+                    client.begin(anime ? "读取动画及关联资料" : "读取书籍及关联资料");
                     var batch = barrier.execute(tx -> documents.batch(anime, cursor));
                     if (batch.isEmpty()) {
                         break;
                     }
                     after = batch.getLast().workId();
+                    client.begin("计算文档摘要");
                     var changes = new ArrayList<Document>();
                     var pending = new HashMap<String, byte[]>();
                     for (var doc : batch) {
@@ -299,6 +315,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         }
 
         void progress(String stage) {
+            client.begin("保存重建进度");
             state = new SearchRebuildVO(id, "RUNNING", stage, Math.max(total, hashes.size()), hashes.size(),
                     animeCount, bookCount, null);
             save(state);
