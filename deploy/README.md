@@ -106,7 +106,7 @@ sudo awk '{print "192.144.149.163 " $1 " " $2}' /etc/ssh/ssh_host_ed25519_key.pu
 
 正常提交并推送到各自 `main` 即可触发对应项目更新。前端更新不会重启后端。新增不兼容接口时，先发布兼容旧前端的后端，再发布前端。
 
-旧版本上传文件保存在 `/var/lib/acgbox-deploy/incoming/{frontend,backend}/提交SHA`，快照保存在 `/opt/acgbox/releases/{frontend,backend}/提交SHA-时间`。已有上传版本可以在服务器手动重新发布：
+旧版本上传文件保存在 `/var/lib/acgbox-deploy/incoming/{frontend,backend,web}/提交SHA`，快照保存在 `/opt/acgbox/releases/{frontend,backend,web}/提交SHA-时间`。已有上传版本可以在服务器手动重新发布：
 
 ```bash
 sudo /usr/local/sbin/acgbox-deploy frontend 完整的旧提交SHA
@@ -115,7 +115,18 @@ sudo /usr/local/sbin/acgbox-deploy backend 完整的旧提交SHA
 
 首次接入前的版本也会备份到首次发布快照的 `previous` 目录或 `previous.jar`。如需恢复首次接入前的版本，按对应快照恢复首页/资源或停止容器后恢复 JAR，再重新探测。
 
-代码回退不回滚数据库结构或业务数据。旧版本和旧哈希资源暂不自动删除，需定期检查磁盘容量，在确认不再需要回滚和旧页面资源后再清理。
+代码回退不回滚数据库结构或业务数据。
+
+### 清理历史发布文件
+
+在上传和发布均已结束后，从本仓库根目录将清理工具安装到服务器并预览。每个组件保留当前版本、最近三个不同提交及首次上线快照，过去 7 天内有改动的目录也会跳过。预览包含完整路径和磁盘占用。清理后如需重发已删除的版本，需重新构建和上传。
+
+```bash
+sudo install -o root -g root -m 755 deploy/cleanup.py /usr/local/sbin/acgbox-cleanup
+sudo python3 -I /usr/local/sbin/acgbox-cleanup
+```
+
+确认预览后执行 `sudo python3 -I /usr/local/sbin/acgbox-cleanup --apply`。如需定期清理，可在宝塔计划任务中选用 root 身份，在每周的发布空闲时段执行 `python3 -I /usr/local/sbin/acgbox-cleanup --apply`。清理与部署共用发布锁，上传阶段在锁外，请避开 CI 上传时段。
 
 本地语法与构建检查不等于线上发布成功。服务器安装、Secrets、SSH 连通性和第一轮 GitHub Actions 需要在实际环境中验证。
 
