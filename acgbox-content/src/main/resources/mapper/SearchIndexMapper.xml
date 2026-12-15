@@ -7,14 +7,21 @@
         <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
         WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
     </select>
-    <select id="selectBatch" resultType="org.killze.acgbox.mapper.SearchIndexMapper$Work">
+    <sql id="publicWorks">
         SELECT w.id, w.name AS title, w.description, w.cover_image_url, t.name AS type_name,
                <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.dateColumn"/> AS work_date
         FROM <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.workTable"/>
         <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.visibilityJoin"/>
         <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.typeJoin"/>
-        WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/> AND w.id > #{after}
+        WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
+    </sql>
+    <select id="selectBatch" resultType="org.killze.acgbox.mapper.SearchIndexMapper$Work">
+        <include refid="publicWorks"/> AND w.id > #{after}
         ORDER BY w.id LIMIT 100
+    </select>
+    <select id="selectChanged" resultType="org.killze.acgbox.mapper.SearchIndexMapper$Work">
+        <include refid="publicWorks"/> AND w.id IN <include refid="ids"/>
+        ORDER BY w.id
     </select>
     <sql id="ids">
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>

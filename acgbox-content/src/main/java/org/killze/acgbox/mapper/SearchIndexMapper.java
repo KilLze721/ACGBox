@@ -10,6 +10,9 @@ public interface SearchIndexMapper extends CatalogSourceMapper {
 
     List<Work> selectBatch(@Param("anime") boolean anime, @Param("after") long after);
 
+    /** 只读取本次待同步且仍公开的作品。 */
+    List<Work> selectChanged(@Param("anime") boolean anime, @Param("ids") List<Long> ids);
+
     List<Name> selectNames(@Param("anime") boolean anime, @Param("ids") List<Long> ids);
 
     /** 仅查询搜索所需的公开字段。 */

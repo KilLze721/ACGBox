@@ -55,7 +55,7 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         }
         try {
             var last = storedStatus();
-            if (!"RUNNING".equals(last.status()) || !SWITCHING.equals(last.stage())) {
+            if (!"RUNNING".equals(last.status())) {
                 return last;
             }
             // 只读检查单个 bigint 咨询锁的高低位，不参与抢锁，避免轮询挡住真正的重建请求。
@@ -71,6 +71,11 @@ public class SearchIndexServiceImpl implements SearchIndexService {
             var current = storedStatus();
             if (!last.equals(current)) {
                 return current;
+            }
+            // 交换前中断没有动过正式索引，页面可重新发起，GET 不改写库内进度。
+            if (!blocksSync(last)) {
+                return new SearchRebuildVO(last.taskId(), "FAILED", "重建已中断", last.total(), last.processed(),
+                        last.animeCount(), last.bookCount(), "原重建进程已退出，请重新发起重建", last.swapTaskUid());
             }
             return new SearchRebuildVO(last.taskId(), "FAILED", UNKNOWN, last.total(), last.processed(),
                     last.animeCount(), last.bookCount(), "交换进程已中断，请再次点击重建核实原任务", last.swapTaskUid());
@@ -106,6 +111,9 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         try {
             return startOnce().orTimeout(5, TimeUnit.SECONDS).join();
         } catch (RuntimeException e) {
+            if (e.getCause() instanceof BusinessException failure) {
+                throw failure;
+            }
             throw new BusinessException("重建启动失败，请检查数据库和搜索重建脚本后查询任务状态");
         }
     }
@@ -120,11 +128,23 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         Thread.startVirtualThread(() -> {
             try {
                 lock.executeWithoutResult(tx -> {
-                    boolean acquired = Boolean.TRUE.equals(jdbc.queryForObject(
-                            "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))", Boolean.class,
-                            "search-rebuild:" + connection.index()));
+                    boolean acquired = tryLock(jdbc, connection.index());
+                    // 增量也持有同一把锁。短暂等待当前批次，不能把上一次成功误报成本次启动结果。
+                    for (int i = 0; !acquired && i < 30; i++) {
+                        var current = storedStatus();
+                        if ("RUNNING".equals(current.status())) {
+                            started.complete(current);
+                            return;
+                        }
+                        pause();
+                        acquired = tryLock(jdbc, connection.index());
+                    }
+                    if (!acquired) {
+                        started.completeExceptionally(new BusinessException("索引同步中，请稍后重试"));
+                        return;
+                    }
                     // 仅保留事务级互斥锁，批次读取、进度和最终短锁不加入外层事务。
-                    outside.executeWithoutResult(ignored -> start(acquired, started));
+                    outside.executeWithoutResult(ignored -> start(started));
                 });
             } catch (RuntimeException e) {
                 var activeJob = running;
@@ -141,18 +161,20 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         return started;
     }
 
-    private void start(boolean acquired, CompletableFuture<SearchRebuildVO> started) {
+    /** 同一库中的所有实例按目标互斥，锁随事务结束释放。 */
+    static boolean tryLock(JdbcTemplate jdbc, String target) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))", Boolean.class, "search-rebuild:" + target));
+    }
+
+    /** 消费者已经取得同一把锁，遗留的交换前进度不影响旧基准；交换未核实时必须暂停。 */
+    static boolean blocksSync(SearchRebuildVO state) {
+        return UNKNOWN.equals(state.stage()) || SWITCHING.equals(state.stage());
+    }
+
+    private void start(CompletableFuture<SearchRebuildVO> started) {
         var last = storedStatus();
-        if (!acquired) {
-            // 其他实例可能刚刚取得锁，还没有提交首次进度。
-            for (int i = 0; i < 20 && !"RUNNING".equals(last.status()); i++) {
-                pause();
-                last = storedStatus();
-            }
-            started.complete(last);
-            return;
-        }
-        if (UNKNOWN.equals(last.stage()) || SWITCHING.equals(last.stage())) {
+        if (blocksSync(last)) {
             // 进程中断或交换应答丢失时，仅核对旧任务，不允许重复交换。
             var previous = new SearchIndexClient(connection, last.taskId(), last.swapTaskUid());
             boolean confirmed = false;

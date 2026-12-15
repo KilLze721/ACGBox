@@ -93,6 +93,24 @@ final class SearchIndexClient {
         submit(HttpMethod.POST, "/indexes/" + temporary + "/documents/delete-batch", ids);
     }
 
+    /** 增量只更新已建立的正式索引，先移除不再公开的作品，再整篇替换剩余文档。 */
+    void synchronize(List<Document> documents, List<String> removed) {
+        begin("确认正式索引");
+        var index = http.get().uri("/indexes/{index}", target).retrieve().body(JsonNode.class);
+        if (index == null || !target.equals(index.path("uid").asString(""))
+                || !"id".equals(index.path("primaryKey").asString(""))) {
+            throw new SearchRebuildFailure("目标索引尚未初始化，请先完成全量重建");
+        }
+        if (!removed.isEmpty()) {
+            begin("增量删除失效文档");
+            submit(HttpMethod.POST, "/indexes/" + target + "/documents/delete-batch", removed);
+        }
+        if (!documents.isEmpty()) {
+            begin("增量替换公开作品");
+            submit(HttpMethod.POST, "/indexes/" + target + "/documents", documents);
+        }
+    }
+
     /** 恢复旧任务时没有本次进程的创建记录，仍需尝试清理。 */
     String cleanup(boolean recovering) {
         if (!cleanupNeeded && !recovering) {

@@ -22,7 +22,15 @@ class SearchDocuments {
 
     /** 关联查询只接收本批已公开的作品编号。 */
     List<Document> batch(boolean anime, long after) {
-        var works = mapper.selectBatch(anime, after);
+        return assemble(anime, mapper.selectBatch(anime, after));
+    }
+
+    /** 增量重读数据库当前值，和全量使用同一套关联、拼音及分词规则。 */
+    List<Document> changed(boolean anime, List<Long> ids) {
+        return ids.isEmpty() ? List.of() : assemble(anime, mapper.selectChanged(anime, ids));
+    }
+
+    private List<Document> assemble(boolean anime, List<SearchIndexMapper.Work> works) {
         if (works.isEmpty()) {
             return List.of();
         }
