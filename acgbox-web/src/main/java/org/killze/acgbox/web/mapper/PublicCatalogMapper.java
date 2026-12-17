@@ -13,9 +13,12 @@ import java.util.List;
 
 /** 公开目录分页和关系摘要，表名只由固定的动画或书籍分支决定。 */
 public interface PublicCatalogMapper extends CatalogSourceMapper {
+    /** 搜索候选与数据库模糊匹配互斥；两者都为空表示不限制关键词。 */
+    record Keyword(String pattern, String candidates) { }
+
     /** 仅查询公开作品，分页及计数使用同一份条件；个人收藏筛选复用同一个账号 ID。 */
     Page<WorkRow> selectPage(Page<WorkRow> page, @Param("anime") boolean anime,
-                             @Param("filter") PublicCatalogPageDTO filter, @Param("pattern") String pattern,
+                             @Param("filter") PublicCatalogPageDTO filter, @Param("keyword") Keyword pattern,
                              @Param("startDate") LocalDate startDate, @Param("endDate") LocalDate endDate,
                              @Param("userId") Long userId);
 

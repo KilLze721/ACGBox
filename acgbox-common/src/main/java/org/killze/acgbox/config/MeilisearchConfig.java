@@ -17,7 +17,7 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 
 /**
- * 管理端与用户端共享搜索连接配置；目录查询暂不调用搜索服务。
+ * 管理端重建、增量同步和用户端关键词查询共享搜索连接配置。
  */
 @Configuration(proxyBeanMethods = false)
 public class MeilisearchConfig {

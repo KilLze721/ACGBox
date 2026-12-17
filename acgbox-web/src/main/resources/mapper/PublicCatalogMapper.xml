@@ -18,8 +18,14 @@
         SELECT <include refid="catalogColumns"/>, NULL AS description, NULL AS series_id, NULL AS series_name,
                NULL AS episode_count, NULL AS volume_count, NULL AS chapter_count
         <include refid="catalogFrom"/>
+        <!-- 空串产生零行；按搜索顺序保留排名，全部筛选仍在分页之前执行。 -->
+        <if test="keyword.candidates != null">
+            JOIN unnest(CAST(string_to_array(#{keyword.candidates}, ',') AS bigint[]))
+                WITH ORDINALITY AS hit(work_id, position_no) ON hit.work_id = w.id
+        </if>
         WHERE <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.publicOnly"/>
-        <if test="pattern != null">
+        <if test="keyword.pattern != null">
+            <bind name="pattern" value="keyword.pattern"/>
             AND (LOWER(w.name) LIKE LOWER(#{pattern}) ESCAPE '!'
                  OR EXISTS (SELECT 1 FROM alias al WHERE al.target_type = <include refid="org.killze.acgbox.mapper.CatalogSourceMapper.targetType"/>
                      AND al.target_id = w.id AND LOWER(al.alias_name) LIKE LOWER(#{pattern}) ESCAPE '!')
@@ -60,6 +66,10 @@
         <!-- 公开排序不联表读取个人评分；同值使用 ID 稳定分页。 -->
         ORDER BY
         <choose>
+            <!-- 命中序号越小相关性越高；没有搜索排名时回到日期排序。 -->
+            <when test="keyword.candidates != null and (filter.sortBy == null or filter.sortBy == 'RELEVANCE')">
+                -hit.position_no
+            </when>
             <when test="filter.sortBy == 'NAME'">LOWER(w.name) COLLATE "C"</when>
             <otherwise>work_date</otherwise>
         </choose>

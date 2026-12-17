@@ -64,6 +64,8 @@ final class SearchIndexClient {
         }
         begin("配置临时索引");
         submit(HttpMethod.PATCH, "/indexes/" + temporary + "/settings", Map.of(
+                // 目录最多处理一万条候选，额外一条用于识别截断。
+                "pagination", Map.of("maxTotalHits", 10001),
                 "searchableAttributes", List.of("title", "aliases", "series", "persons", "companies",
                         "tags", "pinyin", "initials", "titleNgram", "description"),
                 "filterableAttributes", List.of("workType", "typeName", "year")));

@@ -2,6 +2,7 @@ package org.killze.acgbox.web.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.killze.acgbox.config.MeilisearchConfig.MeilisearchConnection;
 import org.killze.acgbox.dto.web.PublicCatalogPageDTO;
 import org.killze.acgbox.entity.content.Alias;
 import org.killze.acgbox.entity.content.Tag;
@@ -47,6 +48,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -70,11 +72,14 @@ public class PublicCatalogServiceImpl implements PublicCatalogService {
     private final BookTypeService bookTypeService;
     private final UserCollectionMapper collectionMapper;
     private final RatingCacheService ratingCache;
+    private final MeilisearchConnection search;
 
     public PublicCatalogServiceImpl(PublicCatalogMapper catalogMapper, AliasMapper aliasMapper, TagRelationMapper tagRelationMapper,
                                 TagMapper tagMapper, AdaptationTypeService adaptationTypeService,
                                 BroadcastTypeService broadcastTypeService, BookTypeService bookTypeService,
-                                UserCollectionMapper collectionMapper, RatingCacheService ratingCache) {
+                                UserCollectionMapper collectionMapper, RatingCacheService ratingCache,
+                                Optional<MeilisearchConnection> search) {
+        this.search = search.orElse(null);
         this.catalogMapper = catalogMapper;
         this.aliasMapper = aliasMapper;
         this.tagRelationMapper = tagRelationMapper;
@@ -201,8 +206,15 @@ public class PublicCatalogServiceImpl implements PublicCatalogService {
         }
         dto.setCollectionFilter(filter);
         String keyword = dto.getKeyword() == null ? "" : dto.getKeyword().strip();
-        String pattern = keyword.isEmpty() ? null : "%" + keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
-        var page = catalogMapper.selectPage(new Page<>(dto.getPageNum(), dto.getPageSize()), anime, dto, pattern,
+        String candidates = CatalogSearch.candidates(search, anime, keyword);
+        String pattern = keyword.isEmpty() || candidates != null ? null
+                : "%" + keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        var request = new Page<WorkRow>(dto.getPageNum(), dto.getPageSize());
+        // 候选表参与计数，禁止分页插件改写或移除关联。
+        if (candidates != null) {
+            request.setOptimizeCountSql(false);
+        }
+        var page = catalogMapper.selectPage(request, anime, dto, new PublicCatalogMapper.Keyword(pattern, candidates),
                 year == null ? null : year.atDay(1), year == null ? null : year.atMonth(12).atEndOfMonth(), userId);
         List<T> rows;
         if (page.getRecords().isEmpty()) {
@@ -270,8 +282,8 @@ public class PublicCatalogServiceImpl implements PublicCatalogService {
             dto.setTagIds(dto.getTagIds().stream().distinct().toList());
             dto.getTagIds().forEach(id -> validateId(id, "tagIds"));
         }
-        if (dto.getSortBy() != null && !Set.of("DATE", "NAME").contains(dto.getSortBy())) {
-            throw new BusinessException("sortBy 仅支持 DATE 或 NAME");
+        if (dto.getSortBy() != null && !Set.of("DATE", "NAME", "RELEVANCE").contains(dto.getSortBy())) {
+            throw new BusinessException("sortBy 仅支持 DATE、NAME 或 RELEVANCE");
         }
         if (dto.getSortDirection() != null && !Set.of("ASC", "DESC").contains(dto.getSortDirection())) {
             throw new BusinessException("sortDirection 仅支持 ASC 或 DESC");

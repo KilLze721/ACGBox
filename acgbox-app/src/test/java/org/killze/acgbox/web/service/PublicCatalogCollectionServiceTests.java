@@ -58,7 +58,7 @@ class PublicCatalogCollectionServiceTests {
         service = new PublicCatalogServiceImpl(catalogMapper, mock(AliasMapper.class),
                 mock(TagRelationMapper.class), mock(TagMapper.class),
                 mock(AdaptationTypeService.class), mock(BroadcastTypeService.class),
-                mock(BookTypeService.class), collectionMapper, ratingCache);
+                mock(BookTypeService.class), collectionMapper, ratingCache, java.util.Optional.empty());
         dto = new PublicCatalogPageDTO();
         dto.setPageNum(1L);
         dto.setPageSize(20L);
