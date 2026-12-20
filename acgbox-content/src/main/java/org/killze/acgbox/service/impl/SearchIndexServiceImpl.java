@@ -2,6 +2,7 @@ package org.killze.acgbox.service.impl;
 
 import org.killze.acgbox.exception.BusinessException;
 import org.killze.acgbox.vo.content.SearchRebuildVO;
+import org.killze.acgbox.vo.content.SearchIndexStatsVO;
 import org.killze.acgbox.search.Document;
 import org.killze.acgbox.config.MeilisearchConfig.MeilisearchConnection;
 import org.killze.acgbox.service.SearchIndexService;
@@ -46,6 +47,13 @@ public class SearchIndexServiceImpl implements SearchIndexService {
         this.outside = new TransactionTemplate(manager);
         outside.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
         this.barrier = new TransactionTemplate(manager);
+    }
+
+    /** 只统计正式索引，未配置搜索服务时仍提供公开作品总数。 */
+    @Override
+    public SearchIndexStatsVO stats() {
+        Long indexedCount = connection == null ? null : SearchIndexClient.documentCount(connection);
+        return new SearchIndexStatsVO(indexedCount, documents.total());
     }
 
     @Override

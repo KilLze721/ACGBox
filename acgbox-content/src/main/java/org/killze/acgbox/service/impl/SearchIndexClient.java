@@ -40,6 +40,20 @@ final class SearchIndexClient {
         temporary = target + "_rebuild_" + taskId;
     }
 
+    /** 仅读取正式索引；无权限、索引不存在或统计无效时不把未知数量当作零。 */
+    static Long documentCount(MeilisearchConnection connection) {
+        try {
+            var stats = connection.restClient().get().uri("/indexes/{index}/stats", connection.index())
+                    .retrieve().body(JsonNode.class);
+            var count = stats == null ? null : stats.path("numberOfDocuments");
+            return count != null && count.isIntegralNumber() && count.canConvertToLong() && count.asLong() >= 0
+                    ? count.asLong() : null;
+        } catch (RestClientException e) {
+            // 不记录可能包含请求地址或响应正文的异常。
+            return null;
+        }
+    }
+
     /** 临时索引先设置检索优先顺序，正式索引只在首次缺失时创建。 */
     void prepare() {
         begin("创建临时索引");

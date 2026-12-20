@@ -2652,7 +2652,19 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 | POST | `/search-index/rebuild` | 无参数、无请求体，异步重建；同一目标正在执行时复用该任务 |
 | GET | `/search-index/rebuild/status` | 无参数，轮询当前或最近一次任务 |
 
-两者均按 Result 返回。首次查询示例：
+### 当前数量
+
+管理员和编辑可独立请求 `GET /search-index/stats`，无参数，页面进入或刷新时读取：
+
+```json
+{"code":200,"message":"操作成功","data":{"indexedCount":100,"publicCount":99}}
+```
+
+`indexedCount` 读取正式索引统计的 `numberOfDocuments`，业务 Key 需要目标索引的 `stats.get` 权限。未配置、无权访问、索引不存在或暂时不可读时返回 null，不代表空索引。 `publicCount` 是数据库当前公开动画和书籍的总数。增量同步每 5 秒检查一次，排队、搜索服务执行和重试会延长等待时间；删除或隐藏后两项可能暂时不同，待同步成功后刷新即可，无需重新全量重建。
+
+### 重建进度
+
+重建接口的 `processed`、`total`、`animeCount` 和 `bookCount` 只表示当前或上一次重建任务，不随增量变更更新。两个重建接口均按 Result 返回。首次查询示例：
 
 ```json
 {"code":200,"message":"操作成功","data":{"taskId":null,"status":"IDLE","stage":"尚未重建","total":0,"processed":0,"animeCount":0,"bookCount":0,"errorMessage":null,"swapTaskUid":null}}
