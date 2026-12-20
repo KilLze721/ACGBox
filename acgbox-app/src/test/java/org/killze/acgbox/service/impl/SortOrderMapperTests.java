@@ -1032,7 +1032,14 @@ class SortOrderMapperTests {
                         ? List.of("编号", "作品名称", "系列名称", "简介", "标签", "公司与职责", "人物与职责", "总集数", "放送类型", "改编类型", "开播日期", "状态名称", "地区", "个人评分", "封面 URL", "别名", "外部链接")
                         : List.of("编号", "作品名称", "系列名称", "简介", "标签", "公司与职责", "人物与职责", "卷数", "章节数", "书籍类型", "改编类型", "发表日期", "状态名称", "地区", "个人评分", "封面 URL", "别名", "外部链接");
                 var widths = isAnime ? new int[]{6,70,20,30,25,20,20,10,10,10,15,10,10,10,20,20,20} : new int[]{6,70,20,30,25,20,20,10,10,10,10,15,10,10,10,20,20,20};
-                assertEquals(expected.size(), sheet.getRow(0).getLastCellNum());
+                // V3 在原可见列之后追加两个隐藏的文本 ID。
+                assertEquals(expected.size() + 2, sheet.getRow(0).getLastCellNum());
+                assertEquals("作品ID", sheet.getRow(0).getCell(expected.size()).getStringCellValue());
+                assertEquals("系列ID", sheet.getRow(0).getCell(expected.size() + 1).getStringCellValue());
+                assertTrue(sheet.isColumnHidden(expected.size()));
+                assertTrue(sheet.isColumnHidden(expected.size() + 1));
+                assertEquals("1", row.getCell(expected.size()).getStringCellValue());
+                if (isAnime) assertEquals("7", row.getCell(expected.size() + 1).getStringCellValue());
                 for (int i = 0; i < expected.size(); i++) {
                     assertEquals(expected.get(i), sheet.getRow(0).getCell(i).getStringCellValue());
                     assertEquals(widths[i] * 256, sheet.getColumnWidth(i));

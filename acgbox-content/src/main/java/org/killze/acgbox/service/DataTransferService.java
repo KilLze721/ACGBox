@@ -22,6 +22,8 @@ public interface DataTransferService {
     Download template(String type, String requested);
     ExportDownload export(String type, JsonNode request);
     ObjectNode preview(String type, String requested, long owner, MultipartFile file);
+    /** 仅预览已选关联，不允许新建作品。 */
+    ObjectNode previewRelations(String type, String requested, long owner, MultipartFile file, String[] relationTypes);
     ObjectNode commit(String type, JsonNode request, long owner);
     ObjectNode batch(String type, String requested, String token, long owner, boolean cancel);
 }

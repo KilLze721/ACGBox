@@ -40,9 +40,21 @@ public class DataTransferController {
     }
     @PostMapping(value = {"/anime/import/preview", "/book/import/preview"}, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Result<ObjectNode> preview(MultipartHttpServletRequest request, Principal principal) {
+        return preview(request, principal, false);
+    }
+
+    /** 单独入口，避免追加文件被旧版新增接口误处理。 */
+    @PostMapping(value = {"/anime/import/relations/preview", "/book/import/relations/preview"}, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Result<ObjectNode> previewRelations(MultipartHttpServletRequest request, Principal principal) {
+        return preview(request, principal, true);
+    }
+
+    private Result<ObjectNode> preview(MultipartHttpServletRequest request, Principal principal, boolean append) {
         if (request.getMultiFileMap().values().stream().mapToInt(java.util.List::size).sum() != 1 || request.getFiles("file").size() != 1) throw new BusinessException("请通过 file 上传且仅上传一个 XLSX 文件");
         String[] values = request.getParameterValues("targetType");
         if (values == null || values.length != 1) throw new BusinessException("请提交唯一的 targetType");
+        if (append) return Result.success(service.previewRelations(type(request), values[0], owner(principal),
+                request.getFile("file"), request.getParameterValues("relationTypes")));
         return Result.success(service.preview(type(request), values[0], owner(principal), request.getFile("file")));
     }
     @PostMapping({"/anime/import/commit", "/book/import/commit"})

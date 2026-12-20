@@ -297,15 +297,7 @@ public class BookServiceImpl implements BookService {
                 throw new BusinessException("外链项不能为空");
             }
             String url = text(link.getUrl(), "外链 URL", 500, true);
-            try {
-                URI uri = URI.create(url);
-                if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
-                        || uri.getHost() == null) {
-                    throw new IllegalArgumentException();
-                }
-            } catch (IllegalArgumentException exception) {
-                throw new BusinessException("外链必须是有效的 http 或 https 地址");
-            }
+            validateLinkUrl(url);
             if (result.containsKey(url)) {
                 continue;
             }
@@ -582,6 +574,18 @@ public class BookServiceImpl implements BookService {
             throw new BusinessException("书籍个人评分数据必须为 0 到 10 的整数");
         }
         return score.longValueExact();
+    }
+
+    /** 书籍新增、编辑和关联追加共用外链校验。 */
+    static void validateLinkUrl(String url) {
+        try {
+            URI uri = URI.create(url);
+            if (("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null) return;
+        } catch (IllegalArgumentException ignored) {
+            // 格式错误与不支持的协议统一反馈。
+        }
+        throw new BusinessException("外链必须是有效的 http 或 https 地址");
     }
 
     private long order(Long value, long fallback) {

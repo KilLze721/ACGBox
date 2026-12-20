@@ -146,10 +146,11 @@ public class TransferWorkbook {
         works.addAll(type.equals("ANIME") ? List.of("episodeCount", "broadcastTypeName", "adaptationTypeName", "airDate")
                 : List.of("volumeCount", "chapterCount", "bookTypeName", "adaptationTypeName", "publishDate"));
         works.addAll(List.of("statusName", "regionName", "personalRatingScore", "coverImageUrl", "aliasSummary", "linkSummary"));
+        works.addAll(List.of("sourceId", "seriesId"));
         result.put("works", works);
-        result.put("companies", List.of("rowKey", "companyName", "role", "sortOrder"));
-        result.put("persons", List.of("rowKey", "personName", "role", "sortOrder"));
-        result.put("tags", List.of("rowKey", "tagName"));
+        result.put("companies", List.of("rowKey", "companyName", "role", "sortOrder", "companyId"));
+        result.put("persons", List.of("rowKey", "personName", "role", "sortOrder", "personId"));
+        result.put("tags", List.of("rowKey", "tagName", "tagId"));
         return result;
     }
 
@@ -200,8 +201,12 @@ public class TransferWorkbook {
                 ClientAnchor anchor = workbook.getCreationHelper().createClientAnchor();
                 anchor.setCol1(i); anchor.setCol2(i + 3); anchor.setRow1(0); anchor.setRow2(5);
                 Comment comment = drawing.createCellComment(anchor);
-                comment.setString(workbook.getCreationHelper().createRichTextString(SUMMARY_COLUMNS.containsKey(field)
+                comment.setString(workbook.getCreationHelper().createRichTextString(named && field.endsWith("Id")
+                        ? "仅追加关联时用于精确定位，填写名称时须与 ID 一致；新增作品忽略此列"
+                        : SUMMARY_COLUMNS.containsKey(field)
                         ? "仅供阅读，导入忽略此列；完整内容以对应的关联明细表为准"
+                        : named && Set.of("personName", "companyName", "tagName", "seriesName").contains(field)
+                        ? "按名称精确匹配，缺失资料需要确认创建；追加时如填写了 ID，名称须与 ID 一致"
                         : named && DISPLAY_FIELDS.contains(field)
                         ? "按名称精确匹配已有资料，状态请填写对应状态文字" : explanation(field, type)));
                 heading.setCellComment(comment);
@@ -227,18 +232,19 @@ public class TransferWorkbook {
                     default -> width;
                 };
                 sheet.setColumnWidth(i, width * 256);
+                if (named && field.endsWith("Id")) sheet.setColumnHidden(i, true);
                 if (entry.getKey().equals("works") && HIDDEN_FIELDS.contains(field)) sheet.setColumnHidden(i, true);
             }
             sheet.createFreezePane(0, 1);
             if (entry.getKey().equals("meta")) {
                 List<ObjectNode> rows = new ArrayList<>();
                 Map<String, String> meta = new LinkedHashMap<>();
-                meta.put("schemaVersion", named ? "2" : "1");
+                meta.put("schemaVersion", named ? "3" : "1");
                 meta.put("targetType", type);
                 meta.put("fileKind", kind);
                 meta.put("exportedAt", OffsetDateTime.now(ZoneId.of("Asia/Shanghai")).toString());
                 meta.put("notice", "仅批量新增；sourceId 不用于更新；资料 ID 仅对来源数据库有效；名称列仅展示，导入以隐藏 ID 和状态代码为准，需修改时请取消隐藏");
-                if (named) meta.put("notice", "仅批量新增；按编号关联各工作表，资料名称必须精确匹配当前数据库已有记录");
+                if (named) meta.put("notice", "按编号关联工作表。新增作品忽略隐藏 ID；追加关联仅处理所选类别，优先按 ID 核对名称，无 ID 按唯一名称匹配，不覆盖已有数据。");
                 meta.forEach((key, value) -> rows.add(json.createObjectNode().put("key", key).put("value", value)));
                 appendRows(workbook, type, named, columns, Map.of("meta", rows));
             }
@@ -295,6 +301,11 @@ public class TransferWorkbook {
     }
 
     public Parsed read(String type, MultipartFile file, BiFunction<String, String, List<Long>> lookup) {
+        return read(type, file, lookup, Set.of());
+    }
+
+    /** 追加与新增共享文件安全检查和行数限制。 */
+    Parsed read(String type, MultipartFile file, BiFunction<String, String, List<Long>> lookup, Set<String> selected) {
         if (file == null || file.isEmpty()) throw new BusinessException("请选择非空的 XLSX 文件");
         if (file.getSize() > FILE_LIMIT) throw new MaxUploadSizeExceededException(FILE_LIMIT);
         if (file.getOriginalFilename() == null || !file.getOriginalFilename().toLowerCase(Locale.ROOT).endsWith(".xlsx")) {
@@ -321,7 +332,7 @@ public class TransferWorkbook {
                     if (!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml".equals(book.getPackagePart().getContentType())) {
                         throw new BusinessException("仅支持标准 XLSX，不支持宏工作簿或其他格式");
                     }
-                    return parse(book, type, deadline, lookup);
+                    return parse(book, type, deadline, lookup, selected);
                 }
             }
         } catch (BusinessException | MaxUploadSizeExceededException | org.springframework.dao.DataAccessException e) {
@@ -336,18 +347,23 @@ public class TransferWorkbook {
         }
     }
 
-    private Parsed parse(XSSFWorkbook book, String type, long deadline, BiFunction<String, String, List<Long>> lookup) {
+    private Parsed parse(XSSFWorkbook book, String type, long deadline, BiFunction<String, String, List<Long>> lookup, Set<String> selected) {
+        boolean append = !selected.isEmpty();
+        boolean v3 = false;
         var expected = headers(type);
         var namedHeaders = namedHeaders(type);
         boolean named = false;
         Problems problems = new Problems();
-        if (book.getNumberOfSheets() != expected.size()) throw new BusinessException("工作表数量不符合模板，请保留全部规定工作表");
+        if (!append && book.getNumberOfSheets() != expected.size()) throw new BusinessException("工作表数量不符合模板，请保留全部规定工作表");
+        for (Sheet sheet : book) if (!expected.containsKey(sheet.getSheetName())) throw new BusinessException("包含未知工作表");
         Map<String, List<ObjectNode>> tables = new LinkedHashMap<>();
         long relations = 0;
         long parsedBytes = 0;
         for (var table : expected.entrySet()) {
             var fields = named ? namedHeaders.get(table.getKey()) : table.getValue();
             Sheet sheet = book.getSheet(table.getKey());
+            boolean used = !append || Set.of("works", "meta").contains(table.getKey()) || selected.contains(table.getKey());
+            if (!used && sheet == null) continue;
             if (sheet == null) throw new BusinessException("缺少工作表：" + table.getKey());
             Row header = sheet.getRow(0);
             if (header == null || header.getLastCellNum() > fields.size()) {
@@ -357,6 +373,7 @@ public class TransferWorkbook {
             // 先归一化再检查，防止中文、英文两列实际指向同一个字段。
             Map<String, String> accepted = new HashMap<>();
             for (String field : fields) {
+                if (named && !v3 && field.endsWith("Id")) continue;
                 accepted.put(field, field);
                 accepted.put(namedLabel(field, named), field);
             }
@@ -369,11 +386,16 @@ public class TransferWorkbook {
             }
             Set<String> required = new HashSet<>(fields);
             if (named) {
+                if (!v3) required.removeIf(field -> field.endsWith("Id"));
                 required.removeAll(SUMMARY_COLUMNS.keySet());
                 required.remove("coverImageUrl");
             } else {
                 required.removeAll(DISPLAY_FIELDS);
                 required.remove("seriesSortOrder");
+            }
+            if (append && table.getKey().equals("works")) {
+                required.retainAll(Set.of("rowKey", "name", "sourceId"));
+                if (selected.contains("series")) required.add("seriesName");
             }
             if (new HashSet<>(columns).size() != columns.size() || !columns.containsAll(required)) {
                 throw new BusinessException(table.getKey() + " 包含重复、未知或缺失表头");
@@ -397,6 +419,13 @@ public class TransferWorkbook {
                 data.put("_row", row.getRowNum() + 1);
                 for (int c = 0; c < columns.size(); c++) {
                     String field = columns.get(c);
+                    // 忽略未选内容，但公式仍需走原校验以保留 Excel 行列定位。
+                    if (row.getCell(c) == null) continue;
+                    if (row.getCell(c).getCellType() != CellType.FORMULA) {
+                        if (!used || (named && !append && field.endsWith("Id"))) continue;
+                        if (append && table.getKey().equals("works") && !Set.of("rowKey", "name", "sourceId").contains(field)
+                                && !(selected.contains("series") && Set.of("seriesId", "seriesName").contains(field))) continue;
+                    }
                     try {
                         readCell(data, field, row.getCell(c), table.getKey().equals("meta"), type);
                     } catch (BusinessException e) {
@@ -415,9 +444,11 @@ public class TransferWorkbook {
                 if (table.getKey().equals("works") && rows.size() > WORK_LIMIT) throw new BusinessException("单次最多导入 500 部作品");
                 if (!table.getKey().equals("works") && !table.getKey().equals("meta") && ++relations > RELATION_LIMIT) throw new BusinessException("关联总数不能超过 10000 条");
             }
-            tables.put(table.getKey(), rows);
-            if (table.getKey().equals("meta")) named = rows.stream().anyMatch(row ->
-                    "schemaVersion".equals(row.path("key").asText()) && "2".equals(row.path("value").asText()));
+            if (used) tables.put(table.getKey(), rows);
+            if (table.getKey().equals("meta")) {
+                v3 = rows.stream().anyMatch(row -> "schemaVersion".equals(row.path("key").asText()) && "3".equals(row.path("value").asText()));
+                named = v3 || rows.stream().anyMatch(row -> "schemaVersion".equals(row.path("key").asText()) && "2".equals(row.path("value").asText()));
+            }
         }
         Map<String, String> meta = new HashMap<>();
         for (var row : tables.get("meta")) {
@@ -425,9 +456,13 @@ public class TransferWorkbook {
             if (meta.put(key, row.path("value").asText("")) != null) throw new BusinessException("meta 包含重复键");
         }
         if (!meta.containsKey("exportedAt") || meta.get("exportedAt").isBlank()
-                || !(named ? "2" : "1").equals(meta.get("schemaVersion")) || !type.equals(meta.get("targetType"))
+                || !(v3 ? "3" : named ? "2" : "1").equals(meta.get("schemaVersion")) || !type.equals(meta.get("targetType"))
                 || !Set.of("EXPORT", "TEMPLATE").contains(meta.getOrDefault("fileKind", ""))) {
             throw new BusinessException("文件版本、类型或 fileKind 与接口不一致");
+        }
+        if (append) {
+            if (!named) throw new BusinessException("追加关联请使用 V2 或 V3 文件");
+            return RelationAppend.group(meta.get("fileKind"), tables, problems);
         }
         if (named && problems.errorCount == 0) resolveNames(type, tables, problems, lookup);
         LinkedHashMap<String, ImportRow> works = new LinkedHashMap<>();
@@ -507,6 +542,7 @@ public class TransferWorkbook {
     private List<String> columnsForWork(String type) { return headers(type).get("works"); }
 
     private String namedLabel(String field, boolean named) {
+        if (named && field.equals("sourceId")) return "作品ID";
         if (named && field.equals("coverImageUrl")) return "封面 URL";
         if (named && field.equals("rowKey")) return "编号";
         if (named && field.equals("publishDate")) return "发表日期";

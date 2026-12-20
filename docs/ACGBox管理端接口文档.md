@@ -2333,6 +2333,7 @@ ACGBOX_COS_PUBLIC_BASE_URL: "https://img.example.com"
 | POST | `/data-transfer/anime/export` | `/data-transfer/book/export` | JSON：targetType、scope、ids 或 filters |
 | GET | `/data-transfer/anime/template` | `/data-transfer/book/template` | 查询参数 targetType |
 | POST | `/data-transfer/anime/import/preview` | `/data-transfer/book/import/preview` | multipart：唯一 file、唯一 targetType |
+| POST | `/data-transfer/anime/import/relations/preview` | `/data-transfer/book/import/relations/preview` | 追加关联，multipart：唯一 file、唯一 targetType、至少一个 relationTypes |
 | POST | `/data-transfer/anime/import/commit` | `/data-transfer/book/import/commit` | JSON：importToken、targetType、acknowledged=true；有待创建资料时另传 createMissingCatalogs=true |
 | GET | `/data-transfer/anime/import/{importToken}` | `/data-transfer/book/import/{importToken}` | 查询参数 targetType，仅本人批次 |
 | POST | `/data-transfer/anime/import/{importToken}/cancel` | `/data-transfer/book/import/{importToken}/cancel` | JSON：targetType，仅本人未执行批次 |
@@ -2359,15 +2360,15 @@ SELECTED 要求非空 ID 集合，去重后按 ID 升序导出全部勾选作品
 
 在同一数据源的只读 REPEATABLE_READ 事务内分批查询并写入工作表，输出简介、封面 URL、关联及资料名称，不输出数据库 ID 或创建／更新时间。事务结束后封装为完整 XLSX，生成成功才开始发送响应；生成失败或超过 XLSX 格式限制时拒绝导出，不截断。非整数历史评分拒绝导出并提示作品 ID，不自动取整。
 
-### 17.3 文件协议 v2（当前导出与模板）
+### 17.3 文件协议 v3（当前导出与模板）
 
-新下载文件使用 `meta.schemaVersion=2`，保留原七张工作表和原接口。所有行固定 16 磅，所有关联编号列统一叫“编号”，宽 6 字符。编号只用于将关系表中的行挂到同文件的作品，不作为数据库 ID。
+新下载文件使用 `meta.schemaVersion=3`，保留 V2 七张工作表和原可见列。所有行固定 16 磅，所有关联编号列统一叫“编号”，宽 6 字符。编号只用于将关系表中的行挂到同文件的作品，不作为数据库 ID。
 
 - 动画 works 原业务列顺序及列宽：编号 6、作品名称 70、系列名称 20、简介 30、总集数 10、放送类型 10、改编类型 10、开播日期 15、状态名称 10、地区 10、个人评分 10。
 - 书籍用卷数和章节数替代总集数（各 10），用书籍类型替代放送类型（10），用发表日期替代开播日期（15），其余顺序相同。
 - companies 为编号、公司名称、职责、排序值；persons 为编号、人物名称、职责、排序值；tags 为编号、标签名称；aliases、external_links 保留原数据列，只将关联列标题改为编号。
 - 动画和书籍的 works 在简介后插入“标签”“公司与职责”“人物与职责”，在个人评分后插入“别名”“外部链接”。标签列宽 25，全部标签用 `/` 分隔；其他摘要列宽 20，显示前三项及剩余项数，外链按“标题（URL）”显示，无标题时只显示 URL。摘要按编号汇总，可省略，导入忽略其值，以关联明细表为准；旧文件不需要补列。
-- 新文件不包含数据库 ID、创建／更新时间、系列内排序，不使用隐藏 ID 列。个人评分与别名之间为可选的“封面 URL”（列宽 20），沿用原 coverImageUrl 字段；旧文件没有这列也可导入。简介仍保留全文，固定行高下可在编辑栏查看。
+- V3 在 works 末尾追加作品ID（sourceId）、系列ID，companies、persons、tags 各追加公司ID、人物ID、标签ID，均以文本导出、默认隐藏；不加关联记录 ID、时间戳或系列内排序。新增模式忽略这些 ID，仍按名称导入，兼容原 V1、V2 文件。个人评分与别名之间为可选的“封面 URL”（列宽 20），旧文件没有这列也可导入。
 - 预览按名称原值精确匹配已有类型、地区、系列、公司、人物和标签，区分大小写。系列、公司、人物、标签缺失时列入待创建清单；类型和地区缺失、任意资料重名仍为错误。系列名称可空。状态使用现有动画／书籍状态文字，不保存系列内排序。
 
 #### 旧版文件协议 v1（仅兼容导入）
@@ -2420,6 +2421,24 @@ sourceId、createdAt、updatedAt 导入时忽略，不指定主键或更新旧�
 必须保留全部工作表和列，子表可为空；拒绝缺表、未知／重复表头、重复 rowKey 和孤立关联。空白行忽略，半成品行报错。日期必须为真实 yyyy-MM-dd 文本或空白，不猜测 Excel 日期数值；数字支持数值单元格和规范十进制数字文本，按真实数值判断整数，8.0 等于 8，拒绝小数截断、百分数、千分位及科学计数文本。0 与 null 分开处理。
 
 ### 17.4 预览与确认
+
+#### 追加已有作品的关联
+
+仅使用独立的追加预览入口，支持 V2、V3 完整文件，或保留 meta、works 和勾选类别对应的明细表。多选重复传字段，例如：
+
+```bash
+curl -X POST "http://localhost:8080/data-transfer/anime/import/relations/preview" \
+  -H "Authorization: Bearer <token>" -F "targetType=ANIME" -F "file=@anime.xlsx" \
+  -F "relationTypes=PERSON" -F "relationTypes=TAG"
+```
+
+类别为 PERSON（persons，人物和职责）、COMPANY（companies，公司）、TAG（tags，标签）、SERIES（works 的系列）、ALIAS（aliases，别名）、EXTERNAL_LINK（external_links，URL）。按各类别括号内的业务键在同一作品内去重，已有及文件内重复计入 skippedCount，不替换职责、排序或标题；空排序接在末尾。不同系列不能换绑。未选类别、主表摘要、基本资料和评分不写入。
+
+编号连接本文件内的行，只有涉及所选关联的作品参与匹配。按路径类型定位作品；有 ID 时必须存在并核对已提供的名称，无 ID 时按唯一精确名称匹配。作品不存在或有歧义时报错，绝不创建作品。资料同理，但无 ID 且查无同名时可通过 pendingCatalogs 确认创建。V2 可直接在 persons 末尾增加一行，无需改 works 摘要。
+
+预览增加 `mode: "APPEND_RELATIONS"`、`relationTypes`、`skippedCount`。workCount 为涉及的作品数，relationCount 为待新增关联数，rows 中 data 为 `{"name":"示例","changes":["人物：示例人员（系列构成）"]}`。全重复或无关联时返回错误，不生成 token。沿用下方确认、查询、恢复、取消和有效期规则，不通过提交参数改变模式或勾选类别。提交重新核对差异，发生漂移时整批失效，需重新预览。追加批次返回 mode，成功返回 addedRelationCount 和 skippedCount，不表示新增作品；历史无 mode 按新增模式处理。既有增量脚本启用后，相关表写入同事务登记同步，无需新增迁移。
+
+#### 新增作品及通用批次规则
 
 查询本人批次 `GET /data-transfer/{anime|book}/import/{importToken}?targetType=ANIME|BOOK` 时，若状态为 READY 且原缓存可用，`data.preview` 返回与上传预览相同结构的作品行、统计、提醒、待创建资料、名称映射、token 和截止时间。名称映射从当前资料读取，作品数据和待创建项沿用已绑定的批次快照，不重新解析 XLSX，不重置有效期。保留关闭只关闭界面并保留 token，不调用取消接口；取消预览仍调用原 `POST .../cancel`，确认终态后清理本地批次。没有生成 token 的错误预览无法从后端恢复。处理中、终态或 Redis 暂不可用时不返回预览明细。
 
@@ -2760,7 +2779,7 @@ Excel 文件格式不增加公开状态列，新导入作品默认公开，旧�
 | ✅ 后端已实现 | 人物资料 5 端点、全类型引用删除保护、动画人物关联创建/修改/详情/分页/删除清理；前端接入及真实 PostgreSQL 联调另行验证 |
 | ✅ 后端已实现 | 书籍及书籍类型各 5 端点、全部 BOOK/book 关联、整数评分、反向关联分页与引用保护；已做隔离自测，真实 PostgreSQL 与前端联调未执行 |
 | 阶段收尾 | COS 封面上传前后端已接入，JPEG/PNG 校验、ANIME/BOOK 目录、权限及超限规则见第十六节 |
-| 阶段收尾 | 动画、书籍导入导出前后端已接入，v2 格式、导入确认、批次结果及部署要求见第十七节 |
+| 阶段收尾 | 动画、书籍导入导出，V3 格式、新增与追加关联、导入确认、批次结果及部署要求见第十七节 |
 | ✅ 已完成 | 账号与登录（`user_account` 表、用户名密码 / 邮箱密码 / 邮箱验证码三种登录方式、BCrypt 密码校验、JWT 签发；验证码登录仅允许已验证邮箱的启用 ADMIN、EDITOR） |
 | ✅ 已完成 | 授权分层：`ADMIN` 可访问全部接口，`EDITOR` 可访问内容接口与自身账号接口，`USER` 一律 403 |
 | ✅ 已完成 | 用户账号管理：创建 / 分页 / 详情 / 修改 / 重置密码 / 单条删除，含令牌版本强制下线与单 `ADMIN` 约束 |

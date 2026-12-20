@@ -63,7 +63,63 @@ public class DataTransferServiceImpl implements DataTransferService {
     private record Batch(String token, long owner, String type, String state, String payloadHash,
                          Instant expiresAt, String result, String reason, long workCount) { }
 
-    private record CachedPreview(JsonNode cache, List<ImportRow> rows) { }
+    private record AppendPayload(List<String> relationTypes, List<ImportRow> rows, RelationAppend.Plan plan) { }
+    private record CachedPreview(JsonNode cache, List<ImportRow> rows, AppendPayload append) { }
+
+    /** 两种预览共用新资料名称限制。 */
+    static void validatePending(String table, String key) {
+        int limit = CREATABLE_CATALOGS.get(table);
+        if (key.codePointCount(0, key.length()) > limit) throw new BusinessException("待创建资料名称不能超过 " + limit + " 字符");
+        if (table.equals("person") && !key.equals(key.trim())) throw new BusinessException("新人物姓名不能有首尾空格");
+    }
+
+    @Override
+    public ObjectNode previewRelations(String type, String requested, long owner, MultipartFile file, String[] relationTypes) {
+        requireType(type, requested);
+        List<String> types = relationTypes == null ? List.of() : Arrays.stream(relationTypes).distinct().toList();
+        Parsed parsed = workbook.read(type, file, null, RelationAppend.sheets(types));
+        Problems problems = parsed.problems();
+        var plan = readTransaction(() -> new RelationAppend(jdbc, type, types).plan(parsed.rows(), problems));
+        if (plan.changes().isEmpty() && problems.errorCount == 0) {
+            problems.error(new Issue("works", 1L, "rowKey", "", plan.skipped() == 0
+                    ? "所选类别没有关联数据" : "全部关联已存在，无需提交"));
+        }
+        var append = new AppendPayload(types, parsed.rows(), plan);
+        var response = appendPreview(type, append, problems);
+        return cachePreview(type, owner, file, parsed.rows(), problems, response, limitedJson(append, FILE_LIMIT));
+    }
+
+    /** 只展示差异说明；原始行及选项保留在摘要绑定的缓存中。 */
+    private ObjectNode appendPreview(String type, AppendPayload append, Problems problems) {
+        var plan = append.plan();
+        var result = json.createObjectNode().put("targetType", type).put("mode", RelationAppend.MODE)
+                .put("workCount", append.rows().size()).put("relationCount", plan.changes().size())
+                .put("skippedCount", plan.skipped()).put("errorCount", problems.errorCount)
+                .put("warningCount", problems.warningCount).put("truncated", problems.errorCount > 100 || problems.warningCount > 100);
+        result.set("relationTypes", json.valueToTree(append.relationTypes()));
+        result.set("errors", json.valueToTree(problems.errors));
+        result.set("warnings", json.valueToTree(problems.warnings));
+        result.putObject("referenceNames");
+        var rows = result.putArray("rows");
+        var pending = result.putArray("pendingCatalogs");
+        Map<String, List<String>> descriptions = new HashMap<>();
+        Map<Long, Set<String>> keys = new LinkedHashMap<>();
+        for (var item : plan.changes()) {
+            descriptions.computeIfAbsent(item.key(), k -> new ArrayList<>()).add(item.label());
+            if (item.ref() < 0) keys.computeIfAbsent(item.ref(), k -> new LinkedHashSet<>()).add(item.key());
+        }
+        keys.forEach((id, affected) -> {
+            var catalog = plan.pending().get(id);
+            pending.addObject().put("temporaryId", id).put("type", catalog.table()).put("name", catalog.name())
+                    .set("rowKeys", json.valueToTree(affected));
+        });
+        for (var row : append.rows()) {
+            rows.addObject().put("rowKey", row.rowKey()).put("row", row.row()).putObject("data")
+                    .put("name", row.data().path("name").asText(""))
+                    .set("changes", json.valueToTree(descriptions.getOrDefault(row.rowKey(), List.of())));
+        }
+        return result;
+    }
 
     public void requireType(String type, String requested) {
         if (!type.equals(requested)) throw new BusinessException("targetType 必须与当前接口类型 " + type + " 一致");
@@ -224,8 +280,7 @@ public class DataTransferServiceImpl implements DataTransferService {
                     var ids = lookupCatalog(table, key);
                     Integer limit = CREATABLE_CATALOGS.get(table);
                     if (!ids.isEmpty() || limit == null) return ids;
-                    if (key.codePointCount(0, key.length()) > limit) throw new BusinessException("待创建资料名称不能超过 " + limit + " 字符");
-                    if (table.equals("person") && !key.equals(key.trim())) throw new BusinessException("新人物姓名不能有首尾空格");
+                    validatePending(table, key);
                     long temporary = -1L - pending.size();
                     pending.put(temporary, new PendingCatalog(table, key));
                     return List.of(temporary);
@@ -299,6 +354,12 @@ public class DataTransferServiceImpl implements DataTransferService {
             view.set("data", normalizedRows.getOrDefault(row.rowKey(), row.data()));
         }
         response.set("errors", json.valueToTree(problems.errors)); response.set("warnings", json.valueToTree(problems.warnings));
+        return cachePreview(type, owner, file, rows, problems, response, payload);
+    }
+
+    /** 两种操作共用缓存、名额及过期策略。 */
+    private ObjectNode cachePreview(String type, long owner, MultipartFile file, List<ImportRow> rows,
+                                    Problems problems, ObjectNode response, String payload) {
         if (problems.errorCount > 0) { limitedJson(Result.success(response), RESPONSE_LIMIT); return response; }
         String token = UUID.randomUUID().toString();
         // PostgreSQL timestamptz 保留微秒，缓存与数据库使用完全相同的到期时间。
@@ -318,8 +379,9 @@ public class DataTransferServiceImpl implements DataTransferService {
                 jdbc.queryForObject("SELECT 1 FROM pg_advisory_xact_lock(1094928195, ?)", Long.class, (int) (owner ^ (owner >>> 32)));
                 Long count = jdbc.queryForObject("SELECT count(*) FROM data_import_batch WHERE account_id=? AND status='READY' AND expires_at>current_timestamp", Long.class, owner);
                 if (count != null && count >= 3) throw new BusinessException("最多保留 3 个有效预览，请先确认或取消旧预览");
-                jdbc.update("INSERT INTO data_import_batch (import_token,account_id,target_type,schema_version,file_hash,payload_hash,work_count,status,created_at,expires_at) VALUES (?,?,?,1,?,?,?,'READY',current_timestamp,?)",
-                        token, owner, type, sha256(fileBytes(file)), hash, rows.size(), OffsetDateTime.ofInstant(expires, ZoneOffset.UTC));
+                String marker = response.has("mode") ? json.writeValueAsString(Map.of("mode", RelationAppend.MODE)) : null;
+                jdbc.update("INSERT INTO data_import_batch (import_token,account_id,target_type,schema_version,file_hash,payload_hash,work_count,status,created_at,expires_at,result) VALUES (?,?,?,1,?,?,?,'READY',current_timestamp,?,cast(? as jsonb))",
+                        token, owner, type, sha256(fileBytes(file)), hash, rows.size(), OffsetDateTime.ofInstant(expires, ZoneOffset.UTC), marker);
                 return null;
             });
         } catch (RuntimeException e) { removeCache(token); throw e; }
@@ -484,7 +546,7 @@ public class DataTransferServiceImpl implements DataTransferService {
 
     public ObjectNode commit(String type, JsonNode request, long owner) {
         requireType(type, request.path("targetType").asText());
-        if (!request.path("acknowledged").isBoolean() || !request.path("acknowledged").asBoolean()) throw new BusinessException("请先确认已核对，将整批新增且不修改原作品");
+        if (!request.path("acknowledged").isBoolean() || !request.path("acknowledged").asBoolean()) throw new BusinessException("请先确认已核对本批导入内容");
         String token = token(request.path("importToken").asText());
         TransactionTemplate transaction = transaction(false);
         return transaction.execute(status -> {
@@ -496,11 +558,14 @@ public class DataTransferServiceImpl implements DataTransferService {
             try { raw = redis.opsForValue().get(CACHE_PREFIX + token); }
             catch (DataAccessException e) { throw new BusinessException("预览缓存服务暂不可用，尚未开始写入，可使用同一 token 重试"); }
             if (raw == null) return terminal(batch, "INVALID", "预览缓存已丢失，请重新上传预览", null);
-            List<ImportRow> rows;
+            CachedPreview cached;
             try {
-                rows = readCachedPreview(batch, raw).rows();
+                cached = readCachedPreview(batch, raw);
             } catch (RuntimeException e) { return terminal(batch, "INVALID", "预览绑定或摘要校验失败，请重新上传", null); }
+            var rows = cached.rows();
+            var append = cached.append();
             Map<Long, PendingCatalog> pending = new LinkedHashMap<>();
+            if (append != null) pending.putAll(append.plan().pending());
             rows.forEach(row -> pending.putAll(row.pendingCatalogs()));
             if (!pending.isEmpty() && (!request.path("createMissingCatalogs").isBoolean()
                     || !request.path("createMissingCatalogs").asBoolean())) {
@@ -510,6 +575,21 @@ public class DataTransferServiceImpl implements DataTransferService {
             Object savepoint = status.createSavepoint();
             String rowKey = "";
             try {
+                if (append != null) {
+                    var writer = new RelationAppend(jdbc, type, append.relationTypes());
+                    writer.lock();
+                    Problems problems = new Problems();
+                    var current = writer.plan(rows, problems);
+                    if (problems.errorCount > 0 || !current.equals(append.plan())) {
+                        throw new BusinessException("作品、资料或关联已变化，请重新预览");
+                    }
+                    Map<Long, Long> created = new HashMap<>();
+                    pending.forEach((id, catalog) -> created.put(id, createCatalog(catalog)));
+                    writer.insert(current, created);
+                    var result = base(batch, "SUCCEEDED").put("addedRelationCount", current.changes().size())
+                            .put("skippedCount", current.skipped());
+                    return complete(batch, result, status, savepoint);
+                }
                 // 固定顺序锁定待创建的资料表，串行处理导入批次的重新匹配和创建。
                 var tables = pending.values().stream().map(PendingCatalog::table).distinct().sorted().toList();
                 if (!tables.isEmpty()) {
@@ -532,11 +612,7 @@ public class DataTransferServiceImpl implements DataTransferService {
                 }
                 ObjectNode result = base(batch, "SUCCEEDED").put("createdCount", rows.size());
                 result.set("mappings", mappings);
-                String resultJson = limitedJson(result, RESPONSE_LIMIT);
-                jdbc.update("UPDATE data_import_batch SET status='SUCCEEDED',result=cast(? as jsonb),completed_at=current_timestamp WHERE import_token=?", resultJson, token);
-                status.releaseSavepoint(savepoint);
-                clearAfterCommit(token);
-                return result;
+                return complete(batch, result, status, savepoint);
             } catch (BusinessException | DataIntegrityViolationException e) {
                 status.rollbackToSavepoint(savepoint);
                 status.releaseSavepoint(savepoint);
@@ -545,6 +621,15 @@ public class DataTransferServiceImpl implements DataTransferService {
                 return terminal(batch, "INVALID", reason, rowKey);
             }
         });
+    }
+
+    /** 最终结果和业务写入同事务提交，同一批次重试直接返回原结果。 */
+    private ObjectNode complete(Batch batch, ObjectNode result, org.springframework.transaction.TransactionStatus status, Object savepoint) {
+        jdbc.update("UPDATE data_import_batch SET status='SUCCEEDED',result=cast(? as jsonb),completed_at=current_timestamp WHERE import_token=?",
+                limitedJson(result, RESPONSE_LIMIT), batch.token());
+        status.releaseSavepoint(savepoint);
+        clearAfterCommit(batch.token());
+        return result;
     }
 
     public ObjectNode batch(String type, String requested, String token, long owner, boolean cancel) {
@@ -589,17 +674,23 @@ public class DataTransferServiceImpl implements DataTransferService {
                 || cache.path("schemaVersion").asInt() != 1 || !batch.expiresAt().equals(Instant.parse(cache.path("expiresAt").asText()))
                 || !batch.payloadHash().equals(cache.path("payloadHash").asText()) || !batch.payloadHash().equals(sha256(bytes))
                 || bytes.length > FILE_LIMIT) throw new IllegalArgumentException();
-        List<ImportRow> rows = json.readValue(payload, json.getTypeFactory().constructCollectionType(List.class, ImportRow.class));
+        // 新增使用原数组，追加使用对象；模式必须与数据库标记一致。
+        AppendPayload append = isAppend(batch) ? json.readValue(payload, AppendPayload.class) : null;
+        List<ImportRow> rows = append == null ? json.readValue(payload, json.getTypeFactory().constructCollectionType(List.class, ImportRow.class)) : append.rows();
         if (rows.size() != batch.workCount() || rows.isEmpty() || rows.size() > WORK_LIMIT) throw new IllegalArgumentException();
         // 校验原摘要后，再忽略旧预览中已退役的系列内排序。
         rows.forEach(row -> row.data().remove("seriesSortOrder"));
-        return new CachedPreview(cache, rows);
+        return new CachedPreview(cache, rows, append);
     }
 
     /** 从提交使用的原始快照恢复展示，不重新解析文件、不续期。 */
     private ObjectNode restorePreview(Batch batch, CachedPreview cached) {
         ObjectNode preview = base(batch, "READY");
         preview.remove("status");
+        if (cached.append() != null) {
+            preview.setAll(appendPreview(batch.type(), cached.append(), new Problems()));
+            return preview;
+        }
         var warnings = cached.cache().path("warnings");
         long warningCount = cached.cache().path("warningCount").asLong(warnings.size());
         preview.put("errorCount", 0).put("warningCount", warningCount).put("truncated", warningCount > 100);
@@ -651,9 +742,16 @@ public class DataTransferServiceImpl implements DataTransferService {
         return result;
     }
 
+    /** 仅追加批次在 READY 阶段保存模式标识，旧批次仍走新增流程。 */
+    private boolean isAppend(Batch batch) {
+        return batch.result() != null && RelationAppend.MODE.equals(json.readTree(batch.result()).path("mode").asText());
+    }
+
     private ObjectNode base(Batch batch, String state) {
-        return json.createObjectNode().put("importToken", batch.token()).put("targetType", batch.type())
+        ObjectNode result = json.createObjectNode().put("importToken", batch.token()).put("targetType", batch.type())
                 .put("status", state).put("expiresAt", batch.expiresAt().toString()).put("workCount", batch.workCount());
+        if (isAppend(batch)) result.put("mode", RelationAppend.MODE);
+        return result;
     }
 
     private ObjectNode view(Batch batch) {
